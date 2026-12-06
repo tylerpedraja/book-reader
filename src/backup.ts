@@ -26,7 +26,7 @@ export async function makeBackup(): Promise<File> {
       };
     }),
   );
-  const { geminiKey: _omit, ...settings } = await getSettings();
+  const { geminiKey: _omit, desktopToken: _omit2, ...settings } = await getSettings();
   const data = {
     app: "reader",
     version: 1,
@@ -79,9 +79,9 @@ export async function restoreBackup(file: File) {
   await tx.done;
   if (data.settings) {
     // keys never come from a backup: keep this phone's
-    const { apiKey: _a, ttsKey: _t, geminiKey: _g, ...rest } = data.settings;
+    const { apiKey: _a, ttsKey: _t, geminiKey: _g, desktopToken: _d, ...rest } = data.settings;
     const cur = await getSettings();
-    await saveSettings({ ...rest, defaultModel: rest.defaultModel === "flash" || rest.defaultModel === "sonnet" ? "flash" : "lite", geminiKey: cur.geminiKey });
+    await saveSettings({ ...rest, defaultModel: rest.defaultModel === "flash" || rest.defaultModel === "sonnet" ? "flash" : "lite", geminiKey: cur.geminiKey, desktopToken: cur.desktopToken });
   }
   return (data.books ?? []).length as number;
 }

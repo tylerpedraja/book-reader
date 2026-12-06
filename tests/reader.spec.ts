@@ -668,6 +668,71 @@ test("screen off while reading aloud: no page turns meanwhile, the right page at
   await expect(frame.locator(".tts-current")).toBeInViewport();
 });
 
+test("desktop audiobook: sends the book from here, streams paragraphs as they're made, never sends the Gemini key", async ({ page }) => {
+  test.skip(test.info().project.name !== "iphone", "one layout is enough");
+  await page.addInitScript(() => {
+    type T = HTMLMediaElement & { _t?: number };
+    HTMLMediaElement.prototype.play = function (this: T) {
+      clearTimeout(this._t);
+      this._t = window.setTimeout(() => this.dispatchEvent(new Event("ended")), 300);
+      return Promise.resolve();
+    };
+    HTMLMediaElement.prototype.pause = function (this: T) { clearTimeout(this._t); };
+  });
+  const sent: { chunks: { text: string; pause: number }[]; startAt: number; run: boolean }[] = [];
+  const headers: Record<string, string>[] = [];
+  let asks = 0;
+  await page.route("https://desktop.test/**", async (route) => {
+    const r = route.request();
+    headers.push(r.headers());
+    const url = new URL(r.url());
+    const progress = { id: "x", title: "t", total: 40, done: 3, readyFrom: 0, aheadCount: 3, running: true };
+    if (r.method() === "PUT") { sent.push(JSON.parse(r.postData()!)); return route.fulfill({ json: progress }); }
+    const clip = url.pathname.match(/\/clip\/(\d+)$/);
+    if (clip) {
+      // the first part asked for isn't ready the first time: the phone waits and asks again
+      if (asks++ === 0) return route.fulfill({ status: 202, json: { ready: false, ...progress } });
+      const rate = 8000, n = rate / 4, b = Buffer.alloc(44 + n * 2);
+      b.write("RIFF", 0); b.writeUInt32LE(36 + n * 2, 4); b.write("WAVE", 8); b.write("fmt ", 12); b.writeUInt32LE(16, 16);
+      b.writeUInt16LE(1, 20); b.writeUInt16LE(1, 22); b.writeUInt32LE(rate, 24); b.writeUInt32LE(rate * 2, 28); b.writeUInt16LE(2, 32); b.writeUInt16LE(16, 34);
+      b.write("data", 36); b.writeUInt32LE(n * 2, 40);
+      return route.fulfill({ status: 200, body: b, headers: { "content-type": "audio/wav" } });
+    }
+    return route.fulfill({ json: progress });
+  });
+  let google = 0;
+  page.on("request", (r) => { if (r.url().includes("/v1beta/interactions")) google++; });
+  await page.goto("/");
+  await page.evaluate(async () => {
+    const { saveSettings } = await import("/src/db.ts");
+    await saveSettings({ geminiKey: "AIza-secret-key", desktopUrl: "https://desktop.test", desktopToken: "desk-code" });
+  });
+  await addSample(page);
+  // ask again quickly when a part isn't ready (after the page has loaded for good)
+  await page.evaluate(async () => (await import("/src/narrator.ts")).setDesktopWait(200));
+  const frame = await openBook(page);
+  await page.getByRole("button", { name: "Text size and theme" }).click();
+  await page.getByRole("switch", { name: /audiobook on the desktop/ }).click();
+  await expect(page.getByText(/Making: \d+% done/)).toBeVisible();
+  expect(sent[0].run).toBe(true);
+  expect(sent[0].startAt).toBe(0);
+  expect(sent[0].chunks[0].text).toContain("The Keeper");
+  expect(sent[0].chunks.length).toBeGreaterThan(10);
+  // a new chapter starts after a longer quiet; the very first piece has none
+  expect(sent[0].chunks[0].pause).toBe(0);
+  expect(Math.max(...sent[0].chunks.map((c) => c.pause))).toBeGreaterThanOrEqual(2500);
+  await page.keyboard.press("Escape");
+
+  await page.getByRole("button", { name: "Read aloud" }).click();
+  await expect(page.getByText(/desktop is still making this part/)).toBeVisible();
+  await expect(frame.locator(".tts-current")).toHaveText("The Keeper", { timeout: 10_000 });
+  await expect(frame.locator(".tts-current")).toContainText("Maren Holt", { timeout: 10_000 });
+  await page.getByRole("button", { name: "Stop reading aloud" }).click();
+  expect(google).toBe(0);
+  expect(headers.every((h) => h["x-desktop-token"] === "desk-code" && !("x-goog-api-key" in h))).toBe(true);
+  expect(JSON.stringify(sent)).not.toContain("AIza");
+});
+
 test("read aloud without a key says where to add one", async ({ page }) => {
   await addSample(page);
   await openBook(page);

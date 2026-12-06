@@ -1,0 +1,51 @@
+// The reader's own desktop computer, making audiobooks with its local voice (desktop/server.ts).
+// Reached over the reader's private network (Tailscale); only the desktop code from its config
+// goes with each request — never the Gemini key.
+import { getSettings } from "./db";
+
+export interface DesktopBook {
+  id: string; title: string; total: number; done: number;
+  readyFrom: number; aheadCount: number; running: boolean; error?: string;
+}
+
+export class DesktopError extends Error {
+  constructor(message: string) { super(message); this.name = "DesktopError"; }
+}
+
+async function call(path: string, init: RequestInit = {}): Promise<Response> {
+  const s = await getSettings();
+  if (!s.desktopUrl || !s.desktopToken) throw new DesktopError("Add your desktop's address and code in Settings first.");
+  let r: Response;
+  try {
+    r = await fetch(`${s.desktopUrl.replace(/\/+$/, "")}${path}`, {
+      ...init,
+      headers: { ...(init.body ? { "content-type": "application/json" } : {}), "x-desktop-token": s.desktopToken },
+    });
+  } catch {
+    throw new DesktopError("Couldn't reach your desktop. Is it on, with Tailscale connected on both?");
+  }
+  if (r.status === 401) throw new DesktopError("The desktop didn't accept the code. Check it in Settings.");
+  if (!r.ok && r.status !== 202) throw new DesktopError(`Desktop: ${((await r.json().catch(() => ({}))) as { error?: string }).error ?? r.status}`);
+  return r;
+}
+
+export const desktopStatus = async () => (await (await call("/status")).json()) as { ok: boolean; books: DesktopBook[] };
+
+/** Send a book's paragraphs (in reading order) and start or stop making it, from the reader's place. */
+export async function sendBook(id: string, title: string, chunks: { text: string; pause: number }[], startAt: number, run: boolean) {
+  return (await (await call(`/books/${encodeURIComponent(id)}`, { method: "PUT", body: JSON.stringify({ title, chunks, startAt, run }) })).json()) as DesktopBook;
+}
+
+export async function bookProgress(id: string): Promise<DesktopBook | undefined> {
+  try { return (await (await call(`/books/${encodeURIComponent(id)}`)).json()) as DesktopBook; }
+  catch (e) { if (e instanceof DesktopError && /isn't on the desktop/.test(e.message)) return undefined; throw e; }
+}
+
+export const pauseBook = async (id: string) => (await (await call(`/books/${encodeURIComponent(id)}/pause`, { method: "POST" })).json()) as DesktopBook;
+
+/** One paragraph's audio, or undefined if the desktop hasn't made it yet. */
+export async function desktopClip(id: string, index: number): Promise<{ bytes: ArrayBuffer; type: string } | undefined> {
+  const r = await call(`/books/${encodeURIComponent(id)}/clip/${index}`);
+  if (r.status === 202) return undefined;
+  return { bytes: await r.arrayBuffer(), type: r.headers.get("content-type") ?? "audio/mp4" };
+}

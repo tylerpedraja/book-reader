@@ -2,6 +2,7 @@ import ePub, { type Rendition } from "epubjs";
 import { bookBytes, coverBlob, db, getSettings, saveSettings, type BookRec } from "../db";
 import { formatUsd, totals } from "../cost";
 import { createNarrator, type Chunk } from "../narrator";
+import { bookProgress, pauseBook, sendBook, type DesktopBook } from "../desktop";
 import { createDirector } from "../director";
 import { blockElements } from "../tts";
 import { getChapters } from "../epub";
@@ -355,6 +356,7 @@ export async function readerView(root: HTMLElement, bookId: string) {
         if (st === "idle") { unmark(); current = undefined; }
       },
       onError: (m) => toast(m, 6000),
+      onWaiting: (w) => { if (w) toast("Your desktop is still making this part. It plays as soon as it’s ready.", 6000); },
     });
     let coverUrl = "";
     if ("mediaSession" in navigator) {
@@ -442,11 +444,43 @@ export async function readerView(root: HTMLElement, bookId: string) {
       } else await move(cfi);
     }
 
+    /** The paragraph at the top of this page. */
+    function here() {
+      const section = lastLoc?.start.index ?? pos.chapterIndex;
+      let block = 0;
+      const page = loaded(section);
+      if (page && lastLoc && CFI) {
+        const cmp = new CFI();
+        blockElements(page.document).forEach((el, i) => {
+          try { if (cmp.compare(page.cfiFromNode(el), lastLoc!.start.cfi) <= 0) block = i; } catch { /* skip */ }
+        });
+      }
+      return { section, block };
+    }
+
+    /** Have the desktop make this book's audiobook (from here on first), and read aloud with it. */
+    async function useDesktop(on: boolean): Promise<DesktopBook | undefined> {
+      if (narrator.state() !== "idle") narrator.stop();
+      let p: DesktopBook | undefined;
+      if (on) {
+        const { chunks, offsets } = await narrator.allChunks();
+        const { section, block } = here();
+        const list = chunks.slice(offsets[section], offsets[section + 1] ?? chunks.length);
+        const k = list.findIndex((c) => c.block >= block);
+        p = await sendBook(bookRec.id, bookRec.title, chunks.map((c) => ({ text: c.text, pause: c.pause })), offsets[section] + Math.max(0, k), true);
+      } else {
+        p = await pauseBook(bookRec.id).catch(() => undefined);
+      }
+      bookRec.desktopAudio = on;
+      await d.put("books", { ...(await d.get("books", bookId))!, desktopAudio: on });
+      return p;
+    }
+
     /** Start reading at the paragraph at the top of this page. */
     async function startHere() {
       if (narrator.state() !== "idle") return narrator.toggle();
       const s = await getSettings();
-      if (!s.geminiKey) {
+      if (!s.geminiKey && !bookRec.desktopAudio) {
         toast("Add your Gemini API key in Settings.", 5000);
         return;
       }
@@ -467,7 +501,7 @@ export async function readerView(root: HTMLElement, bookId: string) {
     onEveryPage(() => { if (current && following) requestAnimationFrame(() => follow(current!, 0, false)); });
 
     return {
-      bar, btn,
+      bar, btn, useDesktop,
       stop: () => narrator.stop(),
       state: () => narrator.state(),
       /** Back from the lock screen: show the page the voice is on, in one move. */
@@ -659,6 +693,33 @@ export async function readerView(root: HTMLElement, bookId: string) {
     showSelBar(text, () => contents.window.getSelection()?.removeAllRanges(), r, contents.window.frameElement as HTMLElement | null);
   });
 
+  /* ---------- the desktop's audiobook ---------- */
+  function desktopNote(p: DesktopBook | undefined, el: HTMLElement) {
+    if (!p) { el.textContent = "Off: read aloud with Google’s voice"; return; }
+    const pct = Math.round((p.done / Math.max(1, p.total)) * 100);
+    el.textContent = p.error ? `Desktop problem: ${p.error}`
+      : p.done >= p.total ? "Made: the whole book is ready"
+      : `${p.running ? "Making" : "Paused"}: ${pct}% done`;
+  }
+  function desktopRow() {
+    const note = h("div", { class: "muted small" }, bookRec.desktopAudio ? "Checking the desktop…" : "Off: read aloud with Google’s voice");
+    if (bookRec.desktopAudio) bookProgress(bookId).then((p) => desktopNote(p, note), (e: Error) => (note.textContent = e.message));
+    return h("div", { class: "pop-row" },
+      h("div", {}, h("div", {}, "Desktop audiobook"), note),
+      h("button", {
+        class: "switch", role: "switch", "aria-label": "Make this book’s audiobook on the desktop and read aloud with it",
+        "aria-checked": String(!!bookRec.desktopAudio),
+        onclick: async (e: Event) => {
+          const sw = e.currentTarget as HTMLElement;
+          const on = !bookRec.desktopAudio;
+          sw.setAttribute("aria-checked", String(on));
+          note.textContent = on ? "Sending the book to the desktop…" : "Off: read aloud with Google’s voice";
+          try { desktopNote(await listen.useDesktop(on), note); if (!on) note.textContent = "Off: read aloud with Google’s voice"; }
+          catch (err) { sw.setAttribute("aria-checked", String(!on)); note.textContent = (err as Error).message; }
+        },
+      }, h("span")));
+  }
+
   /* ---------- Aa and contents ---------- */
   function closePopover() {
     popover.hidden = true;
@@ -714,6 +775,7 @@ export async function readerView(root: HTMLElement, bookId: string) {
               }, label)),
           ),
         ),
+        settings.desktopUrl ? desktopRow() : "",
         h("div", { class: "pop-row" },
           h("div", {}, h("div", {}, "Book’s own fonts"), h("div", { class: "muted small" }, "Off: every book looks the same")),
           h("button", {

@@ -42,6 +42,15 @@ export async function settingsView(root: HTMLElement) {
     oninput: () => save({ geminiKey: keyInput.value.trim() }),
   }) as HTMLInputElement;
 
+  const deskUrl = h("input", {
+    id: "desktop-url", type: "url", autocomplete: "off", spellcheck: false, placeholder: "https://your-pc.your-tailnet.ts.net",
+    value: s.desktopUrl, oninput: () => save({ desktopUrl: deskUrl.value.trim() }),
+  }) as HTMLInputElement;
+  const deskCode = h("input", {
+    id: "desktop-code", type: "password", autocomplete: "off", spellcheck: false,
+    value: s.desktopToken, oninput: () => save({ desktopToken: deskCode.value.trim() }),
+  }) as HTMLInputElement;
+
   const curVoice = geminiVoice(s.ttsVoice);
   const known = VOICES.some(([v]) => v === curVoice);
   const voiceSelect = h("select", {
@@ -197,6 +206,15 @@ export async function settingsView(root: HTMLElement) {
         ),
         h("p", { class: "muted small" }, "Steady: one calm narration throughout. Expressive: Gemini marks where the tone changes (hushed, tense, amused…), how strongly, and who is speaking; each character gets one voice for the whole book. Saved audio takes about 170 MB an hour (oldest is cleared past 1.5 GB)."),
         h("div", { class: "button-row" }, clearAudioBtn),
+      ),
+
+      h("section", { class: "section" },
+        h("h2", { class: "label" }, "Desktop audiobooks"),
+        h("div", { class: "card list" },
+          h("div", { class: "row stack" }, h("label", { for: "desktop-url" }, "Desktop address"), deskUrl),
+          h("div", { class: "row stack" }, h("label", { for: "desktop-code" }, "Desktop code"), deskCode),
+        ),
+        h("p", { class: "muted small" }, "Your always-on computer can make a book’s whole audiobook with its own voice, free. Turn it on per book under Aa while reading; you can listen while it’s still being made. The code is in the desktop’s config.json and stays on this phone."),
       ),
 
       h("section", { class: "section" },

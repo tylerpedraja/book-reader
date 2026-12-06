@@ -5,66 +5,11 @@
 // thirties, low warm voice…"), kept for the whole book, so they sound the same every time.
 // Directions and the cast are kept on the phone, so a passage is only ever directed once.
 import { db, type BookRec } from "./db";
-import { writeDirections, type Character, type ToneMark } from "./ai";
+import { writeDirections } from "./ai";
+import { cutAtMarks, findCharacter, type Character, type Directed } from "./direction";
 import { hash } from "./tts";
 
-/** A passage cut where its tone changes: the stretches of text, and how each should sound. */
-export interface Directed { sentences: string[]; styles: string[] }
-
-const STRENGTH = ["", "barely coloured", "gently", "clearly felt", "strongly", "with full force"];
-
-/** The cast entry for a speaker's name ("Maren" finds "Maren Holt"). */
-export function findCharacter(cast: Character[], name?: string) {
-  if (!name || /^narrat/i.test(name)) return undefined;
-  const n = name.toLowerCase();
-  return cast.find((c) => c.name.toLowerCase() === n)
-    ?? cast.find((c) => c.name.toLowerCase().split(/\s+/).includes(n) || n.split(/\s+/).includes(c.name.toLowerCase()));
-}
-
-/** How a stretch should sound, as the voice is told it: the character's fixed voice, then the mood. */
-export function styleText(m: ToneMark, cast: Character[] = []) {
-  const mood = m.level <= 1 ? m.style : `${m.style}, ${STRENGTH[m.level]}`;
-  if (!m.speaker || /^narrat/i.test(m.speaker)) return mood;
-  const who = findCharacter(cast, m.speaker);
-  return who ? `as ${who.name} (${who.voice}): ${mood}` : `as ${m.speaker}: ${mood}`;
-}
-
-const norm = (s: string) => s.toLowerCase().replace(/[“”"‘’'`]/g, "'").replace(/[—–]/g, "-").replace(/\s/g, " ");
-
-/** Cut a passage at each mark's opening words (found in order; marks that can't be found are dropped). */
-export function cutAtMarks(text: string, marks: ToneMark[], cast: Character[] = []): Directed {
-  const hay = norm(text); // same length as text: every replacement above is one character for one
-  const cuts: { at: number; style: string }[] = [];
-  let from = 0;
-  for (const m of marks) {
-    const words = norm(m.at).trim().split(" ").filter(Boolean);
-    let at = -1;
-    for (let n = Math.min(words.length, 6); n >= 2 && at < 0; n--) at = hay.indexOf(words.slice(0, n).join(" "), from);
-    if (at < 0 && cuts.length === 0) at = 0; // the first direction always covers the start
-    if (at < 0) continue;
-    // start at the beginning of the word
-    while (at > 0 && /\S/.test(text[at - 1])) at--;
-    if (cuts.length && at <= cuts[cuts.length - 1].at) { cuts[cuts.length - 1].style = styleText(m, cast); continue; }
-    cuts.push({ at: cuts.length ? at : 0, style: styleText(m, cast) });
-    from = at + 1;
-  }
-  if (!cuts.length) cuts.push({ at: 0, style: "calm, even narration" });
-  const sentences: string[] = [], styles: string[] = [];
-  cuts.forEach((c, i) => {
-    const piece = text.slice(c.at, cuts[i + 1]?.at ?? text.length).trim();
-    if (!piece) return;
-    // a stretch of a word or two joins the one before, unless someone else is speaking it
-    // ("Pip asked," between two of Pip's lines stays the narrator's)
-    const voiceOf = (st: string) => (st.startsWith("as ") ? st.slice(0, st.indexOf(":")) : "narrator");
-    if (sentences.length && piece.split(" ").length < 3 && voiceOf(styles[styles.length - 1]) === voiceOf(c.style)) {
-      sentences[sentences.length - 1] += ` ${piece}`;
-      return;
-    }
-    sentences.push(piece);
-    styles.push(c.style);
-  });
-  return { sentences, styles };
-}
+export { findCharacter, styleText, cutAtMarks, type Directed } from "./direction";
 
 const BATCH_CHARS = 3500;      // passages per call, by length
 const FIRST_BATCH_CHARS = 700; // smaller first call, so the first sound comes quickly

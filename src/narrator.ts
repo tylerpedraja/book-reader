@@ -1,9 +1,10 @@
 // The read-aloud player: walks the book paragraph by paragraph, keeps a few minutes of audio
 // made ahead, and plays it through one <audio> element (so it keeps going with the screen locked).
 import type { Book } from "epubjs";
-import { getSettings, type BookRec } from "./db";
-import { BLOCK, blockElements, blockText, clips, savedClip, silence, splitForSpeech, StoppedError, tightWav, type Clip, type Speech } from "./tts";
+import { db, getSettings, type BookRec } from "./db";
+import { BLOCK, blockElements, blockText, clips, hash, savedClip, silence, splitForSpeech, StoppedError, tightWav, type Clip, type Speech } from "./tts";
 import type { Director } from "./director";
+import { desktopClip } from "./desktop";
 
 export interface Chunk {
   section: number; // spine index
@@ -41,11 +42,15 @@ export interface NarratorOpts {
   onProgress(c: Chunk, frac: number): void;
   onState(s: NarratorState): void;
   onError(message: string): void;
+  onWaiting?(waiting: boolean): void;    // the desktop hasn't made the next part yet
   beforeSpend?(usd: number): Promise<boolean>;
   director: Director;      // directions per sentence, for expressive reading
 }
 
 const AHEAD_CHARS = 5000; // about five minutes of speech made ahead
+let WAIT_MS = 10_000;     // how often to ask the desktop again for a part it hasn't made yet
+/** For tests. */
+export function setDesktopWait(ms: number) { WAIT_MS = ms; }
 
 export function createNarrator(o: NarratorOpts) {
   const audio = new Audio();
@@ -95,6 +100,42 @@ export function createNarrator(o: NarratorOpts) {
     return p;
   }
 
+  /** Every piece of the book in reading order, with the quiet before each (a chapter's start gets
+   *  the chapter pause): what the desktop is sent, and how its paragraphs are numbered. */
+  let all: Promise<{ chunks: Chunk[]; offsets: number[] }> | undefined;
+  function allChunks() {
+    return (all ??= (async () => {
+      const chunks: Chunk[] = [], offsets: number[] = [];
+      for (let sec = 0; sec < sectionCount; sec++) {
+        offsets.push(chunks.length);
+        const list = await chunksOf(sec);
+        list.forEach((c, k) => chunks.push(k === 0 && chunks.length ? { ...c, pause: PAUSE.chapter } : chunks.length ? c : { ...c, pause: 0 }));
+      }
+      return { chunks, offsets };
+    })());
+  }
+
+  /** A paragraph from the desktop's audiobook (kept on the phone once fetched); waits while it's being made. */
+  async function desktopFetch(c: Chunk, g: number): Promise<Clip> {
+    const { offsets } = await allChunks();
+    const index = offsets[c.section] + c.i;
+    const key = `${o.bookRec.id}|desktop|${index}|${hash(c.text)}`;
+    const d = await db();
+    const saved = await d.get("audio", key);
+    if (saved) return { bytes: saved.bytes, type: saved.type, cached: true };
+    for (let waited = false; ; waited = true) {
+      if (g !== gen) throw new StoppedError();
+      const got = await desktopClip(o.bookRec.id, index);
+      if (got) {
+        if (waited) o.onWaiting?.(false);
+        await d.put("audio", { key, bookId: o.bookRec.id, bytes: got.bytes, type: got.type, chars: c.text.length, ts: Date.now() });
+        return { ...got, cached: false };
+      }
+      if (!waited) o.onWaiting?.(true);
+      await new Promise((ok) => setTimeout(ok, WAIT_MS));
+    }
+  }
+
   let state: NarratorState = "idle";
   const setState = (s: NarratorState) => { if (s !== state) { state = s; o.onState(s); } };
 
@@ -134,6 +175,7 @@ export function createNarrator(o: NarratorOpts) {
   function fetchClip(c: Chunk, g: number): Promise<Clip> {
     const p = fetching.catch(() => undefined).then(async () => {
       if (g !== gen) throw new StoppedError();
+      if (o.bookRec.desktopAudio) return desktopFetch(c, g);
       const list = await chunksOf(c.section);
       const first = await speechOf(c, list);
       if (g !== gen) throw new StoppedError();
@@ -166,7 +208,8 @@ export function createNarrator(o: NarratorOpts) {
         const c = await take();
         if (g !== gen || !c) break;
         // a longer quiet where a new chapter starts; none before the very first piece
-        const pause = !lastQueued ? 0 : lastQueued.section !== c.section ? PAUSE.chapter : c.pause;
+        // (the desktop's audio has its pauses in it already)
+        const pause = !lastQueued || o.bookRec.desktopAudio ? 0 : lastQueued.section !== c.section ? PAUSE.chapter : c.pause;
         lastQueued = c;
         const entry = { chunk: c, clip: fetchClip(c, g), pause };
         entry.clip.catch(() => undefined); // handled when it's played
@@ -299,7 +342,7 @@ export function createNarrator(o: NarratorOpts) {
   }
 
   return {
-    start, stop, toggle, skip, setRate,
+    start, stop, toggle, skip, setRate, allChunks,
     state: () => state,
     current: () => queue[0]?.chunk,
     audio,

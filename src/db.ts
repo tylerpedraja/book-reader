@@ -17,6 +17,7 @@ export interface BookRec {
   locations?: string;    // epub.js locations JSON (for % and the slider)
   chapterCount: number;  // readable chapters
   finished?: boolean;    // marked as read from the library
+  desktopAudio?: boolean; // read aloud with the audiobook the desktop makes, not Google's voice
 }
 
 export interface StoredImage { type: string; bytes: ArrayBuffer }
@@ -161,6 +162,8 @@ export interface Settings {
   ttsRate: number;       // playback speed
   ttsEngine: "chirp" | "gemini"; // "chirp" (the old name) = steady, one calm style; "gemini" = expressive, with tone marks
   ttsGeminiModel: string;
+  desktopUrl: string;    // the reader's desktop audiobook maker (its Tailscale https address)
+  desktopToken: string;  // its code, from the desktop's config.json; stays on this phone
   lastBackup?: number;
 }
 
@@ -176,6 +179,8 @@ export const DEFAULT_SETTINGS: Settings = {
   ttsEngine: "chirp",
   ttsGeminiModel: "gemini-3.8-flash-lite-tts",
   pageLayout: "auto",
+  desktopUrl: "",
+  desktopToken: "",
 };
 
 let cached: Settings | null = null;
