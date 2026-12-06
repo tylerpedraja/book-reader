@@ -57,7 +57,7 @@ export async function settingsView(root: HTMLElement) {
       try {
         const cur = await getSettings();
         const bytes = cur.ttsEngine === "gemini"
-          ? await synthesizeGemini(["The beam swept the water every nine seconds, as it always had.", "And then, out in the dark, something answered it."], ["calm, even narration", "hushed, uneasy"], geminiVoice(voiceSelect.value), cur.ttsGeminiModel, key)
+          ? await synthesizeGemini(["The beam swept the water every nine seconds, as it always had.", "And then, out in the dark, something answered it."], ["calm, even narration", "hushed, uneasy, strongly"], geminiVoice(voiceSelect.value), cur.ttsGeminiModel, key)
           : await synthesize("The beam swept the water every nine seconds, as it always had.", voiceSelect.value, key);
         sample?.pause();
         sample = new Audio(URL.createObjectURL(new Blob([bytes], { type: audioType(bytes) })));

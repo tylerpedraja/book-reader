@@ -28,7 +28,14 @@ http.createServer((req, res) => {
     const q = String(last).split("Question:").pop().trim().slice(0, 80);
     const isDirection = String(p.system ?? "").includes("audiobook narrator");
     const text = isDirection
-      ? JSON.stringify({ p: [...String(last).matchAll(/<passage n="\d+">\n([\s\S]*?)\n<\/passage>/g)].map((m) => m[1].split("\n").map((_, i) => (i % 2 ? "hushed, tense" : "calm, even narration"))) })
+      ? JSON.stringify({ p: [...String(last).matchAll(/<passage n="\d+">\n([\s\S]*?)\n<\/passage>/g)].map((m) => {
+          // calm to start; tense, strongly, from the second sentence (if there is one)
+          const t = m[1];
+          const marks = [{ at: t.split(" ").slice(0, 4).join(" "), style: "calm, even narration", level: 1 }];
+          const second = t.match(/[.!?]["”’]?\s+(\S+(?:\s+\S+){0,3})/);
+          if (second) marks.push({ at: second[1], style: "hushed, tense", level: 4 });
+          return marks;
+        }) })
       : isSummary
       ? "Mock summary: the keeper receives news, and things change."
       : `**Mock answer** (${p.model}). You asked: “${q}”. The context had ${inputTokens.toLocaleString()} tokens and ${(String(last).match(/<relevant_passages>/) ? "some" : "no")} matching passages.${String(last).includes('<passage id="1"') ? " The keeper keeps the light [1]." : ""}`;

@@ -288,24 +288,39 @@ export async function ask(book: BookRec, p: Awaited<ReturnType<typeof prepare>>,
 
 /* ---------- directions for expressive reading aloud ---------- */
 
-const DIRECTOR = `You direct an audiobook narrator. For every sentence you're given, write a short delivery direction (2 to 6 words) for how it should sound: mood, pace, loudness, and for dialogue how that character says it (for example "hushed, tense", "light and amused", "slow, heavy with grief", "sharp, urgent", "calm, even narration").
-Read the whole passage first so the directions follow the story's emotional arc. Plain description gets calm, even narration; shift only as much as the text earns, and keep consecutive sentences consistent unless the mood really changes.
-Reply with JSON only: {"p":[["direction for sentence 1","direction for sentence 2"],["..."]]}, one array per passage in order, with exactly one direction per sentence.`;
+const DIRECTOR = `You direct an audiobook narrator. Read the passages, then mark only the places where the delivery should change: a shift in mood, a character starting to speak, rising tension, a release. Many passages need just one direction; a change can start mid-sentence.
+For each change give:
+- "at": the first 3 to 6 words where it starts, copied exactly from the passage
+- "style": 2 to 6 words on how it sounds (for example "calm, even narration", "hushed, tense", "light and amused", "slow, heavy with grief", "sharp, urgent, rising")
+- "level": how strongly to perform it, 1 to 5. 1 = barely coloured, 2 = gentle, 3 = clearly felt, 4 = strong, 5 = full force (terror, sobbing, shouting). Plain description is 1. Keep 4 and 5 for the most intense moments.
+Every passage's first change starts at its first words, carrying on from the passage before if the mood hasn't changed.
+Reply with JSON only: {"p":[[{"at":"…","style":"…","level":1}],[…]]}, one array per passage, in order.`;
 
-/** One short direction per sentence, for each passage. Missing ones fall back to calm narration. */
-export async function writeDirections(book: BookRec, chapterTitle: string, passages: string[][]): Promise<string[][]> {
-  const body = passages.map((ss, i) => `<passage n="${i + 1}">\n${ss.map((t, j) => `${j + 1}. ${t}`).join("\n")}\n</passage>`).join("\n");
+export interface ToneMark { at: string; style: string; level: number }
+
+/** Where the tone changes in each passage, how it should sound, and how strongly. */
+export async function writeDirections(book: BookRec, chapterTitle: string, passages: string[]): Promise<ToneMark[][]> {
+  const body = passages.map((t, i) => `<passage n="${i + 1}">\n${t}\n</passage>`).join("\n");
   const r = await run({
     model: MODELS.haiku,
     system: DIRECTOR,
     messages: [{ role: "user", content: `Book: ${book.title}${chapterTitle ? `\nChapter: ${chapterTitle}` : ""}\n\n${body}` }],
-    maxTokens: 120 + passages.reduce((a, ss) => a + ss.length * 18, 0),
+    maxTokens: 200 + passages.reduce((a, t) => a + 40 + Math.ceil(t.length / 25), 0),
   });
   await logSpend(book, "direction", r);
-  let parsed: string[][] = [];
+  let parsed: unknown[] = [];
   try {
     const j = JSON.parse(r.text.slice(r.text.indexOf("{"), r.text.lastIndexOf("}") + 1)) as { p?: unknown };
-    if (Array.isArray(j.p)) parsed = j.p.map((a) => (Array.isArray(a) ? a.map((x) => String(x).slice(0, 80)) : []));
+    if (Array.isArray(j.p)) parsed = j.p;
   } catch { /* fall back below */ }
-  return passages.map((ss, i) => ss.map((_, j) => parsed[i]?.[j] || parsed[i]?.[parsed[i].length - 1] || "calm, even narration"));
+  return passages.map((_, i) => {
+    const marks = Array.isArray(parsed[i]) ? (parsed[i] as Record<string, unknown>[]) : [];
+    return marks
+      .filter((m) => m && typeof m === "object")
+      .map((m) => ({
+        at: String(m.at ?? "").slice(0, 120),
+        style: String(m.style ?? "calm, even narration").slice(0, 80),
+        level: Math.min(5, Math.max(1, Math.round(Number(m.level) || 1))),
+      }));
+  });
 }

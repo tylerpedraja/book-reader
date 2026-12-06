@@ -596,7 +596,7 @@ test("read aloud without a key says where to add one", async ({ page }) => {
   await expect(page.getByText(/Google Text-to-Speech key in Settings/)).toBeVisible();
 });
 
-test("expressive reading: Claude directs every sentence, Gemini performs it, with pauses", async ({ page }) => {
+test("expressive reading: Claude marks tone changes, Gemini performs them, with pauses", async ({ page }) => {
   const errors = watchErrors(page);
   await page.addInitScript(() => {
     type T = HTMLMediaElement & { _t?: number };
@@ -632,11 +632,12 @@ test("expressive reading: Claude directs every sentence, Gemini performs it, wit
   await expect(frame.locator(".tts-current")).toContainText("She read it standing", { timeout: 15_000 });
   await page.getByRole("button", { name: "Stop reading aloud" }).click();
 
-  // one request per passage, each sentence its own turn with its own direction
+  // one request per passage, cut where the tone changes, each stretch with its direction and strength
   const maren = sent.find((s) => s.content[0].text.startsWith("Maren Holt"))!;
   expect(maren.model).toBe("gemini-3.8-flash-lite-tts");
-  expect(maren.content.length).toBeGreaterThan(1);
-  expect(maren.content.map((c) => c.annotations[0].style)).toEqual(maren.content.map((_, i) => (i % 2 ? "hushed, tense" : "calm, even narration")));
+  expect(maren.content.map((c) => c.annotations[0].style)).toEqual(["calm, even narration", "hushed, tense, strongly"]);
+  expect(maren.content[0].text).toMatch(/^Maren Holt.*arrived\.$/);
+  expect(maren.content[1].text).toMatch(/^It came on the supply boat/);
   // quiet after the heading and between paragraphs: more plays than clips
   const plays = await page.evaluate(() => (window as unknown as { plays: number }).plays);
   expect(plays).toBeGreaterThan(3);
@@ -647,4 +648,20 @@ test("expressive reading: Claude directs every sentence, Gemini performs it, wit
   await page.goto("/#/settings");
   await expect(page.getByText(/h read aloud · voice .* · directions/)).toBeVisible();
   expect(errors).toEqual([]);
+});
+
+test("tone marks cut a passage mid-sentence, through curly quotes, and drop marks they can't find", async ({ page }) => {
+  await page.goto("/");
+  const r = await page.evaluate(async () => {
+    const { cutAtMarks } = await import("/src/director.ts");
+    const text = "She opened the door slowly. “Who’s there?” she whispered, and then the lights went out all at once.";
+    return cutAtMarks(text, [
+      { at: "She opened the door", style: "calm, even narration", level: 1 },
+      { at: "\"Who's there?\" she whispered", style: "hushed, afraid", level: 3 },
+      { at: "not in the passage at all", style: "cheerful", level: 2 },
+      { at: "the lights went out", style: "sudden, terrified", level: 5 },
+    ]);
+  });
+  expect(r.styles).toEqual(["calm, even narration", "hushed, afraid, clearly felt", "sudden, terrified, with full force"]);
+  expect(r.sentences).toEqual(["She opened the door slowly.", "“Who’s there?” she whispered, and then", "the lights went out all at once."]);
 });

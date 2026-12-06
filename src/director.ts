@@ -1,11 +1,52 @@
-// Expressive reading: Claude writes a short direction for every sentence ("hushed, tense",
-// "light and amused"), a few passages at a time just ahead of the voice. Directions are kept on
-// the phone, so a passage is only ever directed once.
+// Expressive reading: Claude marks where the tone of a passage changes ("hushed, tense",
+// "light and amused") and how strongly to perform it, a few passages at a time just ahead of the
+// voice. The passage is cut at those places and each stretch is read with its own direction.
+// Directions are kept on the phone, so a passage is only ever directed once.
 import { db, type BookRec } from "./db";
-import { writeDirections } from "./ai";
-import { hash, sentencesOf } from "./tts";
+import { writeDirections, type ToneMark } from "./ai";
+import { hash } from "./tts";
 
+/** A passage cut where its tone changes: the stretches of text, and how each should sound. */
 export interface Directed { sentences: string[]; styles: string[] }
+
+const STRENGTH = ["", "barely coloured", "gently", "clearly felt", "strongly", "with full force"];
+
+/** How a stretch should sound, as the voice is told it. */
+export function styleText(m: ToneMark) {
+  return m.level <= 1 ? m.style : `${m.style}, ${STRENGTH[m.level]}`;
+}
+
+const norm = (s: string) => s.toLowerCase().replace(/[“”"‘’'`]/g, "'").replace(/[—–]/g, "-").replace(/\s/g, " ");
+
+/** Cut a passage at each mark's opening words (found in order; marks that can't be found are dropped). */
+export function cutAtMarks(text: string, marks: ToneMark[]): Directed {
+  const hay = norm(text); // same length as text: every replacement above is one character for one
+  const cuts: { at: number; style: string }[] = [];
+  let from = 0;
+  for (const m of marks) {
+    const words = norm(m.at).trim().split(" ").filter(Boolean);
+    let at = -1;
+    for (let n = Math.min(words.length, 6); n >= 2 && at < 0; n--) at = hay.indexOf(words.slice(0, n).join(" "), from);
+    if (at < 0 && cuts.length === 0) at = 0; // the first direction always covers the start
+    if (at < 0) continue;
+    // start at the beginning of the word
+    while (at > 0 && /\S/.test(text[at - 1])) at--;
+    if (cuts.length && at <= cuts[cuts.length - 1].at) { cuts[cuts.length - 1].style = styleText(m); continue; }
+    cuts.push({ at: cuts.length ? at : 0, style: styleText(m) });
+    from = at + 1;
+  }
+  if (!cuts.length) cuts.push({ at: 0, style: "calm, even narration" });
+  const sentences: string[] = [], styles: string[] = [];
+  cuts.forEach((c, i) => {
+    const piece = text.slice(c.at, cuts[i + 1]?.at ?? text.length).trim();
+    if (!piece) return;
+    // a stretch of a word or two joins the one before
+    if (sentences.length && piece.split(" ").length < 3) { sentences[sentences.length - 1] += ` ${piece}`; return; }
+    sentences.push(piece);
+    styles.push(c.style);
+  });
+  return { sentences, styles };
+}
 
 const BATCH_CHARS = 3500;      // passages per call to Claude, by length
 const FIRST_BATCH_CHARS = 700; // smaller first call, so the first sound comes quickly
@@ -13,7 +54,7 @@ const FIRST_BATCH_CHARS = 700; // smaller first call, so the first sound comes q
 export function createDirector(book: BookRec, chapterTitle: (section: number) => string) {
   const pending = new Map<string, Promise<Directed>>();
   let first = true;
-  const keyOf = (text: string) => `${book.id}|${hash(text)}`;
+  const keyOf = (text: string) => `${book.id}|tone|${hash(text)}`;
 
   /** Directions for passage `i` of a section's passages (and, in the same call, a few after it). */
   async function get(section: number, texts: string[], i: number): Promise<Directed> {
@@ -36,12 +77,12 @@ export function createDirector(book: BookRec, chapterTitle: (section: number) =>
       batch.push(j);
       chars += texts[j].length;
     }
-    const sentences = batch.map((j) => sentencesOf(texts[j]));
-    const call = writeDirections(book, chapterTitle(section), sentences);
+    const call = writeDirections(book, chapterTitle(section), batch.map((j) => texts[j]));
     batch.forEach((j, n) => {
       const k = keyOf(texts[j]);
       const one = call.then(async (all) => {
-        const rec = { key: k, bookId: book.id, sentences: sentences[n], styles: all[n] };
+        const cut = cutAtMarks(texts[j], all[n]);
+        const rec = { key: k, bookId: book.id, sentences: cut.sentences, styles: cut.styles };
         await (await db()).put("directions", rec);
         return { sentences: rec.sentences, styles: rec.styles };
       });
