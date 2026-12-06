@@ -16,12 +16,10 @@ export async function spendingView(root: HTMLElement) {
   const all = (await (await db()).getAll("spend")).sort((a, b) => b.ts - a.ts);
   const monthName = new Date().toLocaleString(undefined, { month: "long" });
 
-  const tile = (label: string, value: number, limit: number) =>
+  const tile = (label: string, value: number) =>
     h("div", { class: "card stat" },
       h("div", { class: "muted small" }, label),
       h("div", { class: "stat-value" }, formatUsd(value)),
-      h("div", { class: "bar-track" }, h("div", { class: `bar-fill${value > limit ? " over" : ""}`, style: `width:${Math.min(100, (value / limit) * 100)}%` })),
-      h("div", { class: "muted small" }, `of ${formatUsd(limit)} limit`),
     );
 
   const row = (title: string, sub: string, value: number) =>
@@ -66,7 +64,7 @@ export async function spendingView(root: HTMLElement) {
           h("h1", { class: "serif" }, "Spending"),
         ),
       ),
-      h("div", { class: "stats" }, tile("This week", t.week, s.weeklyLimit), tile(monthName, t.month, s.monthlyLimit)),
+      h("div", { class: "stats" }, tile("This week", t.week), tile(monthName, t.month)),
       h("section", { class: "section" },
         h("h2", { class: "label" }, "This month by kind"),
         h("div", { class: "card list" },

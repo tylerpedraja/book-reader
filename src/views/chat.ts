@@ -149,14 +149,6 @@ export async function createChat(opts: {
       }
       const p = await prepare({ book, chapters, pos, question, quote: q, thinkHarder: harder.checked, wholeChapter: mode?.wholeChapter, history });
 
-      // Spending checks before sending
-      const t = await totals();
-      if (t.month + p.estimate > s.monthlyLimit &&
-          !confirm(`You've spent ${formatUsd(t.month)} this month; your limit is ${formatUsd(s.monthlyLimit)}. Send anyway (about ${formatUsd(p.estimate)})?`)) return;
-      if (t.week + p.estimate > s.weeklyLimit && t.month + p.estimate <= s.monthlyLimit &&
-          !confirm(`You've spent ${formatUsd(t.week)} this week; your limit is ${formatUsd(s.weeklyLimit)}. Send anyway (about ${formatUsd(p.estimate)})?`)) return;
-      if (p.estimate > s.askOver && !confirm(`This question will cost about ${formatUsd(p.estimate)}. Send it?`)) return;
-
       const userRec = await addRec({ bookId: book.id, role: "user", text: question, quote: q, ts: Date.now() });
       list.querySelector(".chat-empty")?.remove();
       list.appendChild(bubble(userRec));

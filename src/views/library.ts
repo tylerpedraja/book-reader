@@ -17,7 +17,6 @@ export async function libraryView(root: HTMLElement) {
   );
   const s = await getSettings();
   const t = await totals();
-  const nearLimit = t.month >= s.monthlyLimit * 0.8 || t.week >= s.weeklyLimit * 0.8;
 
   const fileInput = h("input", {
     type: "file",
@@ -130,7 +129,7 @@ export async function libraryView(root: HTMLElement) {
       h("header", { class: "page-head" },
         h("h1", { class: "serif" }, "Library"),
         h("div", { class: "head-actions" },
-          h("a", { class: `chip-link${nearLimit ? " warn" : ""}`, href: "#/spending" }, icon("coin", 16), formatUsd(t.month), h("span", { class: "chip-long" }, " this month")),
+          h("a", { class: "chip-link", href: "#/spending" }, icon("coin", 16), formatUsd(t.month), h("span", { class: "chip-long" }, " this month")),
           addButton,
           h("a", { class: "icon-btn outlined", href: "#/settings", "aria-label": "Settings" }, icon("gear")),
         ),

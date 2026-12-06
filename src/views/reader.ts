@@ -298,7 +298,6 @@ export async function readerView(root: HTMLElement, bookId: string) {
     let lastTurn = 0;
     let marked: Element | null = null;
     let current: Chunk | undefined;
-    let spendOk = false;    // asked once per listening session
 
     const playBtn = h("button", { class: "icon-btn listen-play", "aria-label": "Pause", onclick: () => narrator.toggle() }, icon("pause", 22));
     const rateBtn = h("button", { class: "icon-btn listen-rate", "aria-label": "Reading speed", onclick: () => cycleRate() }, `${settings.ttsRate}×`);
@@ -347,18 +346,9 @@ export async function readerView(root: HTMLElement, bookId: string) {
         playBtn.setAttribute("aria-label", st === "paused" ? "Play" : "Pause");
         playBtn.classList.toggle("loading", st === "loading");
         if ("mediaSession" in navigator) navigator.mediaSession.playbackState = st === "playing" ? "playing" : st === "paused" ? "paused" : "none";
-        if (st === "idle") { unmark(); current = undefined; spendOk = false; }
+        if (st === "idle") { unmark(); current = undefined; }
       },
       onError: (m) => toast(m, 6000),
-      beforeSpend: async (usd) => {
-        if (usd === 0 || spendOk) return true;
-        const t = await totals();
-        const s = await getSettings();
-        if (t.week + usd <= s.weeklyLimit && t.month + usd <= s.monthlyLimit) return true;
-        const over = t.month + usd > s.monthlyLimit ? `this month (${formatUsd(t.month)} of ${formatUsd(s.monthlyLimit)})` : `this week (${formatUsd(t.week)} of ${formatUsd(s.weeklyLimit)})`;
-        spendOk = confirm(`Reading aloud is past your spending limit ${over}. Keep going?`);
-        return spendOk;
-      },
     });
     let coverUrl = "";
     if ("mediaSession" in navigator) {

@@ -27,7 +27,7 @@ export interface NarratorOpts {
   onProgress(c: Chunk, frac: number): void;
   onState(s: NarratorState): void;
   onError(message: string): void;
-  beforeSpend(usd: number): Promise<boolean>;
+  beforeSpend?(usd: number): Promise<boolean>;
   director: Director;      // directions per sentence, for expressive reading
 }
 

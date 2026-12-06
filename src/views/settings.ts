@@ -10,8 +10,26 @@ export async function settingsView(root: HTMLElement) {
   const est = await navigator.storage?.estimate?.().catch(() => undefined);
   const usedMb = est?.usage ? Math.round(est.usage / 1e6) : undefined;
 
-  const save = async (patch: Partial<Settings>) => {
-    await saveSettings(patch);
+  // Changes wait here until Save is tapped, so a stray tap changes nothing.
+  let draft: Partial<Settings> = {};
+  const saveBtns: HTMLButtonElement[] = [];
+  const dirty = () => Object.keys(draft).some((k) => draft[k as keyof Settings] !== s[k as keyof Settings]);
+  const save = (patch: Partial<Settings>) => {
+    Object.assign(draft, patch);
+    for (const b of saveBtns) b.disabled = !dirty();
+  };
+  const commit = async () => {
+    if (!dirty()) return;
+    await saveSettings(draft);
+    Object.assign(s, draft);
+    draft = {};
+    for (const b of saveBtns) b.disabled = true;
+    toast("Settings saved");
+  };
+  const saveButton = (cls: string) => {
+    const b = h("button", { class: cls, type: "button", disabled: true, onclick: commit }, "Save") as HTMLButtonElement;
+    saveBtns.push(b);
+    return b;
   };
 
   const keyInput = h("input", {
@@ -21,10 +39,7 @@ export async function settingsView(root: HTMLElement) {
     spellcheck: false,
     placeholder: "AIza…",
     value: s.geminiKey,
-    onchange: async () => {
-      await save({ geminiKey: keyInput.value.trim() });
-      toast(keyInput.value.trim() ? "API key saved on this phone" : "API key removed");
-    },
+    oninput: () => save({ geminiKey: keyInput.value.trim() }),
   }) as HTMLInputElement;
 
   const curVoice = geminiVoice(s.ttsVoice);
@@ -40,10 +55,10 @@ export async function settingsView(root: HTMLElement) {
     class: "icon-btn",
     "aria-label": "Hear this voice",
     onclick: async () => {
-      const key = (await getSettings()).geminiKey;
-      if (!key) return toast("Add the Gemini API key first");
+      const cur = { ...(await getSettings()), ...draft };
+      if (!cur.geminiKey) return toast("Add the Gemini API key first");
+      if (draft.geminiKey !== undefined && draft.geminiKey !== s.geminiKey) return toast("Save the new key first");
       try {
-        const cur = await getSettings();
         const lines = ["The beam swept the water every nine seconds, as it always had.", "And then, out in the dark, something answered it."];
         const bytes = cur.ttsEngine === "gemini"
           ? await synthesizeGemini(lines, ["calm, even narration", "hushed, uneasy, strongly"], voiceSelect.value, cur.ttsGeminiModel)
@@ -81,26 +96,6 @@ export async function settingsView(root: HTMLElement) {
     },
   }, `Delete saved audio · ${audioMb < 0.1 ? "0" : audioMb.toFixed(1)} MB`);
 
-  const money = (id: string, label: string, field: "weeklyLimit" | "monthlyLimit" | "askOver") =>
-    h("div", { class: "row" },
-      h("label", { for: id }, label),
-      h("div", { class: "money" },
-        h("span", { class: "muted" }, "$"),
-        h("input", {
-          id,
-          type: "number",
-          inputmode: "decimal",
-          min: 0,
-          step: 0.01,
-          value: s[field].toFixed(2),
-          onchange: (e: Event) => {
-            const v = Number((e.target as HTMLInputElement).value);
-            if (Number.isFinite(v) && v >= 0) save({ [field]: v });
-          },
-        }),
-      ),
-    );
-
   function segmented<T extends string>(name: string, options: [T, string][], current: T, onPick: (v: T) => void) {
     const wrap = h("div", { class: "segmented", role: "group", "aria-label": name });
     const render = (cur: T) =>
@@ -115,10 +110,10 @@ export async function settingsView(root: HTMLElement) {
     role: "switch",
     "aria-checked": String(s.spoilerSafe),
     "aria-label": "Spoiler-safe answers",
-    onclick: async () => {
+    onclick: () => {
       const v = spoiler.getAttribute("aria-checked") !== "true";
       spoiler.setAttribute("aria-checked", String(v));
-      await save({ spoilerSafe: v });
+      save({ spoilerSafe: v });
     },
   }, h("span"));
 
@@ -141,13 +136,31 @@ export async function settingsView(root: HTMLElement) {
     },
   }) as HTMLInputElement;
 
+  // Debug log tools stay out of the way: tap the build number five times to show them.
+  const tools = h("div", { hidden: true },
+    h("div", { class: "button-row two" },
+      h("button", { class: "btn", onclick: () => copyLog() }, "Copy debug log"),
+      h("button", { class: "btn", onclick: () => { clearLog(); toast("Log cleared"); } }, "Clear log"),
+    ),
+    h("p", { class: "muted small" }, "Errors and warnings from this phone, plus phone model and screen size. No API key or book text."),
+  );
+  let taps = 0;
+  const troubleshooting = h("section", { class: "section" },
+    h("p", { class: "muted small build", onclick: () => { if (++taps >= 5) tools.hidden = false; } }, `Build ${BUILD}`),
+    tools,
+  );
+
   root.replaceChildren(
     h("div", { class: "page" },
       h("header", { class: "page-head" },
         h("div", { class: "head-left" },
-          h("a", { class: "icon-btn", href: "#/", "aria-label": "Back to library" }, icon("back", 22)),
+          h("a", {
+            class: "icon-btn", href: "#/", "aria-label": "Back to library",
+            onclick: (e: Event) => { if (dirty() && !confirm("Leave without saving your changes?")) e.preventDefault(); },
+          }, icon("back", 22)),
           h("h1", { class: "serif" }, "Settings"),
         ),
+        saveButton("btn primary small save-top"),
       ),
 
       h("section", { class: "section" },
@@ -187,15 +200,6 @@ export async function settingsView(root: HTMLElement) {
       ),
 
       h("section", { class: "section" },
-        h("h2", { class: "label" }, "Spending limits"),
-        h("div", { class: "card list" },
-          money("wk", "Warn me past, per week", "weeklyLimit"),
-          money("mo", "Warn me past, per month", "monthlyLimit"),
-          money("one", "Ask first if one question costs over", "askOver"),
-        ),
-      ),
-
-      h("section", { class: "section" },
         h("h2", { class: "label" }, "Reading"),
         h("div", { class: "card list" },
           h("div", { class: "row" },
@@ -218,7 +222,7 @@ export async function settingsView(root: HTMLElement) {
               try {
                 toast("Preparing backup…", 0);
                 await shareOrDownload(await makeBackup());
-                await save({ lastBackup: Date.now() });
+                await saveSettings({ lastBackup: Date.now() });
                 toast("Backup ready. Save it to Files or iCloud Drive.");
               } catch (e) {
                 if ((e as Error).name !== "AbortError") toast("Backup failed", 5000);
@@ -233,14 +237,9 @@ export async function settingsView(root: HTMLElement) {
           `Books, places, chats, summaries and spending. Deleting the Home Screen icon erases them, so back up now and then. ${s.lastBackup ? `Last backup: ${timeAgo(s.lastBackup)}.` : "No backup yet."}`),
       ),
 
-      h("section", { class: "section" },
-        h("h2", { class: "label" }, `Troubleshooting · build ${BUILD}`),
-        h("div", { class: "button-row two" },
-          h("button", { class: "btn", onclick: () => copyLog() }, "Copy debug log"),
-          h("button", { class: "btn", onclick: () => { clearLog(); toast("Log cleared"); } }, "Clear log"),
-        ),
-        h("p", { class: "muted small" }, "Errors and warnings from this phone, plus phone model and screen size. No API key or book text. Paste it to Claude when something breaks."),
-      ),
+      h("div", { class: "button-row" }, saveButton("btn primary")),
+
+      troubleshooting,
     ),
   );
 }

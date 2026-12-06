@@ -77,8 +77,8 @@ test("ask a question and see its cost", async ({ page }) => {
   const errors = watchErrors(page);
   await page.goto("/#/settings");
   await page.locator("#key").fill("AIza-test-key-000000000000000000");
-  await page.locator("#key").press("Tab");
-  await expect(page.getByText("API key saved on this phone")).toBeVisible();
+  await page.getByRole("button", { name: "Save", exact: true }).first().click();
+  await expect(page.getByText("Settings saved")).toBeVisible();
 
   await addSample(page);
   await openBook(page);
@@ -247,7 +247,7 @@ test("hold at the page edge to select across pages; prompts follow the selection
   test.skip(info.project.name !== "iphone", "touch screens");
   await page.goto("/#/settings");
   await page.locator("#key").fill("AIza-test-key-000000000000000000");
-  await page.locator("#key").press("Tab");
+  await page.getByRole("button", { name: "Save", exact: true }).first().click();
   await addSample(page);
   await openBook(page);
   const iframe = page.locator(".viewer iframe").first();
@@ -552,8 +552,8 @@ test("read aloud: plays paragraph by paragraph, follows along, and keeps the aud
   });
   await page.goto("/#/settings");
   await page.locator("#key").fill("AIza-test-key-000000000000000000");
-  await page.locator("#key").press("Tab");
-  await expect(page.getByText("API key saved on this phone")).toBeVisible();
+  await page.getByRole("button", { name: "Save", exact: true }).first().click();
+  await expect(page.getByText("Settings saved")).toBeVisible();
   await addSample(page);
   const frame = await openBook(page);
 
@@ -625,10 +625,9 @@ test("expressive reading: Claude marks tone changes, Gemini performs them, with 
   });
   await page.goto("/#/settings");
   await page.locator("#key").fill("AIza-test-key-000000000000000000");
-  await page.locator("#key").press("Tab");
-  await page.locator("#key").fill("AIza-test-key-000000000000000000");
-  await page.locator("#key").press("Tab");
   await page.getByRole("group", { name: "Reading style" }).getByRole("button", { name: /Expressive/ }).click();
+  await page.getByRole("button", { name: "Save", exact: true }).last().click();
+  await expect(page.getByText("Settings saved")).toBeVisible();
   await expect(page.getByRole("group", { name: "Voice model" })).toContainText(/Flash-Lite ~\d+¢\/h/);
 
   await addSample(page);
@@ -654,6 +653,39 @@ test("expressive reading: Claude marks tone changes, Gemini performs them, with 
   await page.goto("/#/settings");
   await expect(page.getByText(/h read aloud · voice .* · directions/)).toBeVisible();
   expect(errors).toEqual([]);
+});
+
+test("settings change only when Save is tapped", async ({ page }) => {
+  await page.goto("/#/settings");
+  const saves = page.getByRole("button", { name: "Save", exact: true });
+  await expect(saves).toHaveCount(2);
+  await expect(saves.first()).toBeDisabled();
+  await expect(page.getByText("Spending limits")).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Copy debug log" })).toBeHidden();
+
+  // a stray tap is forgotten on leaving
+  await page.getByRole("group", { name: "Theme" }).getByRole("button", { name: "Dark" }).click();
+  await expect(saves.first()).toBeEnabled();
+  page.once("dialog", (d) => d.accept());
+  await page.getByRole("link", { name: "Back to library" }).click();
+  await page.goto("/#/settings");
+  await expect(page.getByRole("group", { name: "Theme" }).getByRole("button", { name: "Dark" })).toHaveAttribute("aria-pressed", "false");
+
+  // tapped back to how it was: nothing to save
+  await page.getByRole("group", { name: "Theme" }).getByRole("button", { name: "Dark" }).click();
+  await page.getByRole("group", { name: "Theme" }).getByRole("button", { name: "Paper" }).click();
+  await expect(saves.first()).toBeDisabled();
+
+  // saved: it sticks
+  await page.getByRole("group", { name: "Theme" }).getByRole("button", { name: "White" }).click();
+  await saves.last().click();
+  await expect(page.getByText("Settings saved")).toBeVisible();
+  await page.reload();
+  await expect(page.getByRole("group", { name: "Theme" }).getByRole("button", { name: "White" })).toHaveAttribute("aria-pressed", "true");
+
+  // the debug log tools are behind five taps on the build number
+  for (let i = 0; i < 5; i++) await page.getByText(/^Build /).click();
+  await expect(page.getByRole("button", { name: "Copy debug log" })).toBeVisible();
 });
 
 test("tone marks cut a passage mid-sentence, through curly quotes, and drop marks they can't find", async ({ page }) => {

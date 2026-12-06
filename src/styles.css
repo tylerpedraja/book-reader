@@ -418,3 +418,8 @@ a { color: var(--accent); }
 .listen-btn[aria-pressed="true"] { color: var(--accent); background: var(--accent-soft); }
 .voice-pick { display: flex; align-items: center; gap: 6px; }
 .voice-pick select { font: inherit; font-size: 15px; padding: 6px 8px; border-radius: 10px; border: 1px solid var(--line); background: var(--surface); color: var(--text); max-width: 200px; }
+
+/* Settings: Save, top and bottom; only lit when something changed */
+.btn.small { min-height: 36px; padding: 0 14px; font-size: 15px; }
+.btn:disabled { opacity: 0.4; }
+.build { text-align: center; user-select: none; -webkit-user-select: none; }

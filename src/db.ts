@@ -151,9 +151,6 @@ export async function deleteBook(id: string) {
 export interface Settings {
   geminiKey: string;     // Google Gemini API key: answers, summaries and reading aloud
   defaultModel: "lite" | "flash";
-  weeklyLimit: number;   // USD
-  monthlyLimit: number;  // USD
-  askOver: number;       // USD per question
   spoilerSafe: boolean;
   theme: "paper" | "white" | "dark";
   fontSize: number;      // percent
@@ -169,9 +166,6 @@ export interface Settings {
 export const DEFAULT_SETTINGS: Settings = {
   geminiKey: "",
   defaultModel: "lite",
-  weeklyLimit: 0.5,
-  monthlyLimit: 2,
-  askOver: 0.05,
   spoilerSafe: true,
   theme: "paper",
   fontSize: 100,
