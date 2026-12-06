@@ -159,10 +159,10 @@ export interface Settings {
   fontSize: number;      // percent
   pageLayout: "auto" | "single" | "double"; // Auto: two pages when the screen is wide enough
   uniformStyle: boolean; // override each book's fonts, sizes and spacing so all books look alike
-  ttsKey: string;        // Google Cloud Text-to-Speech API key, for reading aloud
-  ttsVoice: string;      // a Chirp 3 HD voice name
+  ttsKey: string;        // Gemini API key, for reading aloud
+  ttsVoice: string;      // a Gemini voice ("Charon"; older "en-US-Chirp3-HD-Charon" names still work)
   ttsRate: number;       // playback speed
-  ttsEngine: "chirp" | "gemini"; // steady Chirp 3 HD, or expressive Gemini with a direction per sentence
+  ttsEngine: "chirp" | "gemini"; // "chirp" (the old name) = steady, one calm style; "gemini" = expressive, directed by Claude
   ttsGeminiModel: string;
   lastBackup?: number;
 }
@@ -178,7 +178,7 @@ export const DEFAULT_SETTINGS: Settings = {
   fontSize: 100,
   uniformStyle: true,
   ttsKey: "",
-  ttsVoice: "en-US-Chirp3-HD-Charon",
+  ttsVoice: "Charon",
   ttsRate: 1,
   ttsEngine: "chirp",
   ttsGeminiModel: "gemini-3.8-flash-lite-tts",

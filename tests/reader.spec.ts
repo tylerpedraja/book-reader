@@ -544,7 +544,12 @@ test("read aloud: plays paragraph by paragraph, follows along, and keeps the aud
     HTMLMediaElement.prototype.pause = function (this: T) { clearTimeout(this._t); };
   });
   const asked: string[] = [];
-  page.on("request", (r) => { if (r.url().includes("text:synthesize")) asked.push(JSON.parse(r.postData() ?? "{}").input?.text ?? ""); });
+  page.on("request", (r) => {
+    if (!r.url().includes("/v1beta/interactions")) return;
+    const content = JSON.parse(r.postData() ?? "{}").input[0].content;
+    // steady reading: one stretch per passage, read calmly
+    asked.push(content.length === 1 && content[0].annotations[0].style === "calm, even audiobook narration" ? content[0].text : "NOT STEADY");
+  });
   await page.goto("/#/settings");
   await page.locator("#tts-key").fill("AIza-test-key-000000000000000000");
   await page.locator("#tts-key").press("Tab");
@@ -574,6 +579,8 @@ test("read aloud: plays paragraph by paragraph, follows along, and keeps the aud
   await page.getByRole("button", { name: "Read aloud" }).click();
   await expect(frame.locator(".tts-current")).toHaveText("The Keeper", { timeout: 10_000 });
   await page.waitForTimeout(500);
+  expect(asked.length).toBeGreaterThan(0);
+  expect(asked).not.toContain("NOT STEADY");
   expect(new Set(asked).size).toBe(asked.length);
   expect(asked.slice(before)).not.toContain("The Keeper");
   // the page turns by itself when the voice reaches the next one
@@ -593,7 +600,7 @@ test("read aloud without a key says where to add one", async ({ page }) => {
   await addSample(page);
   await openBook(page);
   await page.getByRole("button", { name: "Read aloud" }).click();
-  await expect(page.getByText(/Google Text-to-Speech key in Settings/)).toBeVisible();
+  await expect(page.getByText(/Gemini API key in Settings/)).toBeVisible();
 });
 
 test("expressive reading: Claude marks tone changes, Gemini performs them, with pauses", async ({ page }) => {
@@ -622,8 +629,7 @@ test("expressive reading: Claude marks tone changes, Gemini performs them, with 
   await page.locator("#tts-key").fill("AIza-test-key-000000000000000000");
   await page.locator("#tts-key").press("Tab");
   await page.getByRole("group", { name: "Reading style" }).getByRole("button", { name: /Expressive/ }).click();
-  await expect(page.getByRole("group", { name: "Expressive model" })).toBeVisible();
-  await expect(page.getByRole("group", { name: "Expressive model" })).toContainText(/Flash-Lite ~\d+¢\/h/);
+  await expect(page.getByRole("group", { name: "Voice model" })).toContainText(/Flash-Lite ~\d+¢\/h/);
 
   await addSample(page);
   const frame = await openBook(page);

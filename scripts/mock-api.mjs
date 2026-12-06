@@ -14,7 +14,6 @@ http.createServer((req, res) => {
   let body = "";
   req.on("data", (c) => (body += c));
   req.on("end", async () => {
-    if (req.url.startsWith("/v1/text:synthesize")) return synthesize(req, res, body);
     if (req.url.startsWith("/v1beta/interactions")) return interactions(req, res, body);
     if (!req.url.startsWith("/v1/messages")) return res.writeHead(404, cors).end();
     const p = JSON.parse(body || "{}");
@@ -57,8 +56,7 @@ http.createServer((req, res) => {
 }).listen(PORT, () => console.log(`mock Anthropic API on http://localhost:${PORT}`));
 
 
-// Stand-in for Google Text-to-Speech: a quiet tone, 25 ms per character (capped), as WAV.
-let ttsCalls = 0;
+// A quiet tone, 2.5 ms per character (0.3–1.2 s), as WAV.
 function tone(text) {
   const rate = 8000, secs = Math.min(1.2, Math.max(0.3, text.length * 0.0025));
   const n = Math.floor(rate * secs);
@@ -70,20 +68,13 @@ function tone(text) {
   return buf.toString("base64");
 }
 
-function synthesize(req, res, body) {
-  ttsCalls++;
+// Stand-in for Gemini text-to-speech (Interactions API): checks each sentence carries a style.
+function interactions(req, res, body) {
   const p = JSON.parse(body || "{}");
   if (req.headers["x-goog-api-key"] === "bad") {
     res.writeHead(400, { ...cors, "content-type": "application/json" });
     return res.end(JSON.stringify({ error: { code: 400, message: "API key not valid. Please pass a valid API key." } }));
   }
-  res.writeHead(200, { ...cors, "content-type": "application/json" });
-  res.end(JSON.stringify({ audioContent: tone(p.input?.text ?? "") }));
-}
-
-// Stand-in for Gemini text-to-speech (Interactions API): checks each sentence carries a style.
-function interactions(req, res, body) {
-  const p = JSON.parse(body || "{}");
   const content = p.input?.[0]?.content ?? [];
   const ok = p.model && content.length && content.every((c) => c.type === "text" && c.text && c.annotations?.[0]?.style);
   if (!ok) {

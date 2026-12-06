@@ -1,29 +1,26 @@
-// Reading aloud with Google Cloud Text-to-Speech (Chirp 3 HD voices).
+// Reading aloud with Gemini text-to-speech (one Google key, the Gemini API).
 // Audio is made a paragraph at a time, only just ahead of the listener, and every clip is
 // kept on the phone so hearing a passage again costs nothing.
 import { db, getSettings, type BookRec } from "./db";
-import { recordSpend, spendSince, startOfMonth } from "./cost";
+import { recordSpend } from "./cost";
 
-const BASE = (import.meta.env.VITE_TTS_BASE as string | undefined) || "https://texttospeech.googleapis.com";
-
-/** A few Chirp 3 HD voices; any other Chirp 3 HD name works too. */
+/** A few Gemini voices; any other Gemini voice name works too. */
 export const VOICES: [name: string, label: string][] = [
-  ["en-US-Chirp3-HD-Charon", "Charon · low, calm"],
-  ["en-US-Chirp3-HD-Iapetus", "Iapetus · warm"],
-  ["en-US-Chirp3-HD-Orus", "Orus · firm"],
-  ["en-US-Chirp3-HD-Kore", "Kore · bright"],
-  ["en-US-Chirp3-HD-Aoede", "Aoede · light"],
-  ["en-US-Chirp3-HD-Leda", "Leda · young"],
-  ["en-GB-Chirp3-HD-Charon", "Charon · British"],
-  ["en-GB-Chirp3-HD-Kore", "Kore · British"],
+  ["Charon", "Charon · low, calm"],
+  ["Iapetus", "Iapetus · warm"],
+  ["Orus", "Orus · firm"],
+  ["Algieba", "Algieba · smooth"],
+  ["Sulafat", "Sulafat · gentle"],
+  ["Kore", "Kore · bright"],
+  ["Aoede", "Aoede · light"],
+  ["Leda", "Leda · young"],
 ];
 
-// Chirp 3 HD: first million characters each month free, then $30 per million.
-export const FREE_CHARS_PER_MONTH = 1_000_000;
-export const USD_PER_CHAR = 30 / 1_000_000;
+/** How steady reading sounds (no directions from Claude). */
+export const STEADY = "calm, even audiobook narration";
 
 export class NoTtsKeyError extends Error {
-  constructor() { super("Add a Google Text-to-Speech key in Settings to read aloud."); this.name = "NoTtsKeyError"; }
+  constructor() { super("Add a Gemini API key in Settings to read aloud."); this.name = "NoTtsKeyError"; }
 }
 
 /** Reading aloud was stopped before this clip was made (for example, over the spending limit). */
@@ -40,8 +37,8 @@ export class TtsError extends Error {
 
 function ttsMessage(status: number, detail = "") {
   if (/API key not valid|API_KEY_INVALID/i.test(detail)) return "Google didn't accept the read-aloud key. Check it in Settings.";
-  if (/has not been used|is disabled|SERVICE_DISABLED/i.test(detail)) return "Turn on the Cloud Text-to-Speech API for this key's Google Cloud project, then try again.";
-  if (/billing/i.test(detail)) return "Google needs billing turned on for this project (the free allowance still applies).";
+  if (/has not been used|is disabled|SERVICE_DISABLED/i.test(detail)) return "Turn on the Gemini API (Generative Language API) for this key's Google Cloud project, then try again.";
+  if (/billing/i.test(detail)) return "Google needs billing turned on for this key's project.";
   if (status === 429) return "Google says too many requests. Try again in a minute.";
   if (status === 0) return "Couldn't reach Google. Check your connection.";
   return `Read aloud failed (${status})${detail ? `: ${detail}` : ""}`;
@@ -54,41 +51,10 @@ function b64ToBytes(s: string): ArrayBuffer {
   return bytes.buffer;
 }
 
-/** What kind of audio the bytes are (Google sends MP3; the test stand-in sends WAV). */
+/** What kind of audio the bytes are (Gemini sends WAV; audio saved by older versions may be MP3). */
 export function audioType(bytes: ArrayBuffer) {
   const b = new Uint8Array(bytes, 0, Math.min(4, bytes.byteLength));
   return b[0] === 0x52 && b[1] === 0x49 && b[2] === 0x46 && b[3] === 0x46 ? "audio/wav" : "audio/mpeg";
-}
-
-export async function synthesize(text: string, voice: string, key: string): Promise<ArrayBuffer> {
-  const languageCode = voice.split("-").slice(0, 2).join("-");
-  let r: Response;
-  try {
-    r = await fetch(`${BASE}/v1/text:synthesize`, {
-      method: "POST",
-      // the key goes in a header, never in the address
-      headers: { "content-type": "application/json", "x-goog-api-key": key },
-      body: JSON.stringify({ input: { text }, voice: { languageCode, name: voice }, audioConfig: { audioEncoding: "MP3" } }),
-    });
-  } catch {
-    throw new TtsError(0);
-  }
-  if (!r.ok) {
-    let detail = "";
-    try { detail = (await r.json()).error?.message ?? ""; } catch { /* not JSON */ }
-    throw new TtsError(r.status, detail);
-  }
-  const j = await r.json() as { audioContent?: string };
-  if (!j.audioContent) throw new TtsError(r.status, "no audio in the reply");
-  return b64ToBytes(j.audioContent);
-}
-
-/** Characters already read aloud this month, and what the next `chars` would cost. */
-export async function audioCost(chars: number) {
-  const { recs } = await spendSince(startOfMonth());
-  const used = recs.filter((r) => r.kind === "audio" && r.model.includes("Chirp")).reduce((a, r) => a + r.inputTokens, 0);
-  const free = Math.max(0, FREE_CHARS_PER_MONTH - used);
-  return { used, usd: Math.max(0, chars - free) * USD_PER_CHAR };
 }
 
 export function hash(s: string) {
@@ -107,44 +73,36 @@ export interface Clip { bytes: ArrayBuffer; type: string; cached: boolean }
 // Keyed by the words (and how they're read), not where they are: the same text read twice is made once.
 export const clipKey = (bookId: string, voice: string, text: string) => `${bookId}|${voice}|${hash(text)}`;
 
-/** A passage to read: its text, and for expressive reading its sentences with a direction each. */
+/** A passage to read: its text, and for expressive reading its stretches with a direction each. */
 export interface Speech { text: string; sentences?: string[]; styles?: string[] }
 
-/** The voice as each engine names it: Chirp "en-US-Chirp3-HD-Charon", Gemini "Charon". */
-export const geminiVoice = (chirpVoice: string) => chirpVoice.split("-").pop() || "Charon";
+/** The Gemini voice name ("Charon"), also from older settings ("en-US-Chirp3-HD-Charon"). */
+export const geminiVoice = (voice: string) => voice.split("-").pop() || "Charon";
 
 /** The clip from the phone if it's been made before, otherwise from Google (and kept). */
 export async function clip(book: BookRec, speech: Speech, beforeSpend?: (usd: number) => Promise<boolean>): Promise<Clip> {
   const s = await getSettings();
-  const expressive = s.ttsEngine === "gemini" && speech.styles?.length;
-  const voice = expressive ? `${s.ttsGeminiModel}/${geminiVoice(s.ttsVoice)}` : s.ttsVoice;
-  const key = clipKey(book.id, voice, expressive ? `${speech.text}\u0000${speech.styles!.join("|")}` : speech.text);
+  const directed = s.ttsEngine === "gemini" && !!speech.styles?.length;
+  const sentences = directed ? speech.sentences! : [speech.text];
+  const styles = directed ? speech.styles! : [STEADY];
+  const voice = `${s.ttsGeminiModel}/${geminiVoice(s.ttsVoice)}`;
+  const key = clipKey(book.id, voice, `${speech.text}\u0000${styles.join("|")}`);
   const d = await db();
   const saved = await d.get("audio", key);
   if (saved) return { bytes: saved.bytes, type: saved.type, cached: true };
   if (!s.ttsKey) throw new NoTtsKeyError();
 
-  let bytes: ArrayBuffer, usd: number, inputTokens: number, outputTokens: number;
-  if (expressive) {
-    const estimate = geminiCost(s.ttsGeminiModel, speech.text.length, speech.text.length / 15);
-    if (beforeSpend && !(await beforeSpend(estimate))) throw new StoppedError();
-    bytes = await synthesizeGemini(speech.sentences!, speech.styles!, geminiVoice(s.ttsVoice), s.ttsGeminiModel, s.ttsKey);
-    const seconds = wavSeconds(bytes);
-    inputTokens = Math.ceil((speech.text.length + speech.styles!.join(" ").length) / 4);
-    outputTokens = Math.ceil(seconds * AUDIO_TOKENS_PER_SECOND);
-    usd = geminiCostTokens(s.ttsGeminiModel, inputTokens, outputTokens);
-  } else {
-    usd = (await audioCost(speech.text.length)).usd;
-    if (beforeSpend && !(await beforeSpend(usd))) throw new StoppedError();
-    bytes = await synthesize(speech.text, s.ttsVoice, s.ttsKey);
-    inputTokens = speech.text.length;
-    outputTokens = 0;
-  }
+  const estimate = geminiCost(s.ttsGeminiModel, speech.text.length, speech.text.length / 15);
+  if (beforeSpend && !(await beforeSpend(estimate))) throw new StoppedError();
+  const bytes = await synthesizeGemini(sentences, styles, geminiVoice(s.ttsVoice), s.ttsGeminiModel, s.ttsKey);
+  const inputTokens = Math.ceil((speech.text.length + styles.join(" ").length) / 4);
+  const outputTokens = Math.ceil(wavSeconds(bytes) * AUDIO_TOKENS_PER_SECOND);
+  const usd = geminiCostTokens(s.ttsGeminiModel, inputTokens, outputTokens);
   const type = audioType(bytes);
   await d.put("audio", { key, bookId: book.id, bytes, type, chars: speech.text.length, ts: Date.now() });
   await recordSpend({
     ts: Date.now(), bookId: book.id, bookTitle: book.title, kind: "audio", model: voice,
-    inputTokens, outputTokens, cacheReadTokens: 0, cacheWriteTokens: 0, usd, estimatedPrice: !!expressive,
+    inputTokens, outputTokens, cacheReadTokens: 0, cacheWriteTokens: 0, usd, estimatedPrice: true,
   });
   void trimSavedAudio();
   return { bytes, type, cached: false };
@@ -173,11 +131,10 @@ export function geminiCostTokens(model: string, inTokens: number, outTokens: num
 export function geminiCost(model: string, chars: number, seconds: number) {
   return geminiCostTokens(model, chars / 4, seconds * AUDIO_TOKENS_PER_SECOND);
 }
-/** Rough cost of an hour of listening, for the settings screen (including Claude's directions). */
-export function geminiHourly(model: string) {
-  return geminiCost(model, 54_000, 3600) + 0.01;
+/** Rough cost of an hour of listening, for the settings screen (expressive adds Claude's directions). */
+export function geminiHourly(model: string, expressive = false) {
+  return geminiCost(model, 54_000, 3600) + (expressive ? 0.01 : 0);
 }
-export const CHIRP_HOURLY = 50_000 * USD_PER_CHAR;
 
 /** Length of a WAV clip (16-bit PCM). */
 export function wavSeconds(bytes: ArrayBuffer) {
@@ -216,7 +173,7 @@ export async function synthesizeGemini(sentences: string[], styles: string[], vo
     let detail = "";
     try { detail = (await r.json()).error?.message ?? ""; } catch { /* not JSON */ }
     if (/Generative Language API has not been used|generativelanguage.*disabled|SERVICE_DISABLED/i.test(detail))
-      throw new TtsError(r.status, "Turn on the Generative Language API for this key's Google Cloud project (and allow it in the key's API restrictions).");
+      throw new TtsError(r.status, "Turn on the Gemini API (Generative Language API) for this key's Google Cloud project.");
     throw new TtsError(r.status, detail);
   }
   type Step = { type?: string; content?: { type?: string; data?: string }[] };

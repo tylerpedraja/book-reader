@@ -433,7 +433,7 @@ export async function readerView(root: HTMLElement, bookId: string) {
       if (narrator.state() !== "idle") return narrator.toggle();
       const s = await getSettings();
       if (!s.ttsKey) {
-        toast("Add a Google Text-to-Speech key in Settings → Read aloud.", 5000);
+        toast("Add a Gemini API key in Settings → Read aloud.", 5000);
         return;
       }
       following = true;
