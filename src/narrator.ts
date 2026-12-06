@@ -106,6 +106,7 @@ export function createNarrator(o: NarratorOpts) {
   let filling = -1;
   let url = "";
   let inPause = false;   // the audio element is playing a stretch of quiet, not words
+  let lead = 0;          // seconds of quiet at the start of the clip playing (the pause before it)
   let lastQueued: Chunk | undefined;
 
   async function take(): Promise<Chunk | null> {
@@ -193,9 +194,10 @@ export function createNarrator(o: NarratorOpts) {
     if (g !== gen) return;
     // the pause goes inside the clip (its own loose quiet trimmed first): one clip per paragraph,
     // so the gap is exactly the one chosen above, with no extra wait for a second clip to load
+    lead = 0;
     if (!inPause) {
       const tight = tightWav(c.bytes, e.pause * o.rate);
-      if (tight) { c = { ...c, bytes: tight, type: "audio/wav" }; e.pause = 0; }
+      if (tight) { c = { ...c, bytes: tight, type: "audio/wav" }; lead = (e.pause * o.rate) / 1000; e.pause = 0; }
     }
     if (e.pause > 0) {
       // play the quiet first, through the same element, so it carries on with the screen locked
@@ -233,7 +235,7 @@ export function createNarrator(o: NarratorOpts) {
   });
   audio.addEventListener("timeupdate", () => {
     const e = queue[0];
-    if (e && !inPause && audio.duration > 0) o.onProgress(e.chunk, Math.min(1, audio.currentTime / audio.duration));
+    if (e && !inPause && audio.duration > lead) o.onProgress(e.chunk, Math.min(1, Math.max(0, audio.currentTime - lead) / (audio.duration - lead)));
   });
   audio.addEventListener("pause", () => { if (state === "playing" && !audio.ended) setState("paused"); });
   audio.addEventListener("play", () => { if (state === "paused") setState("playing"); });
@@ -282,7 +284,7 @@ export function createNarrator(o: NarratorOpts) {
       const next = list.find((c) => c.block > block);
       return next ? start(section, next.block) : start(section + 1, 0);
     }
-    if (audio.currentTime > 3 || e.chunk.part > 0) return start(section, block);
+    if (audio.currentTime - lead > 3 || e.chunk.part > 0) return start(section, block);
     if (block > 0) return start(section, block - 1);
     for (let s = section - 1; s >= 0; s--) {
       const list = await chunksOf(s);

@@ -227,6 +227,14 @@ export async function readerView(root: HTMLElement, bookId: string) {
   let saveTimer = 0;
   let lastChapterIndex = pos.chapterIndex;
 
+  function savePosition(delay: number) {
+    clearTimeout(saveTimer);
+    saveTimer = window.setTimeout(async () => {
+      const cur = (await d.get("books", bookId))!;
+      await d.put("books", { ...cur, cfi: bookRec.cfi, percent: bookRec.percent, chapterIndex: bookRec.chapterIndex, chapterFraction: bookRec.chapterFraction, lastOpened: Date.now() });
+    }, delay);
+  }
+
   function updatePercent(cfi: string) {
     if (!book.locations.length()) return;
     const pct = book.locations.percentageFromCfi(cfi);
@@ -260,11 +268,7 @@ export async function readerView(root: HTMLElement, bookId: string) {
     );
     posLabel.dataset.cfi = loc.start.cfi; // tests use it to see the page changed
     posLabel.textContent = bookRec.percent !== undefined ? `${Math.round(bookRec.percent * 100)}%` : "";
-    clearTimeout(saveTimer);
-    saveTimer = window.setTimeout(async () => {
-      const cur = (await d.get("books", bookId))!;
-      await d.put("books", { ...cur, cfi: bookRec.cfi, percent: bookRec.percent, chapterIndex: bookRec.chapterIndex, chapterFraction: bookRec.chapterFraction, lastOpened: Date.now() });
-    }, 600);
+    savePosition(600);
 
     // Moving into a new chapter: quietly summarize the ones finished (Flash-Lite, ~0.2¢ each).
     if (pos.chapterIndex > lastChapterIndex) {
@@ -391,12 +395,27 @@ export async function readerView(root: HTMLElement, bookId: string) {
       try { await rendition.display(to); } finally { ourMove = false; }
     };
 
+    /** Screen off: remember the paragraph the voice is on as the place in the book, without
+     *  turning pages, so the app opens there even if the phone reloads it meanwhile. */
+    async function keepPlace(c: Chunk) {
+      try {
+        const item = book.spine.get(c.section) as unknown as { url: string; cfiFromElement(el: Element): string };
+        const doc = (await (book as unknown as { load(u: string): Promise<Document> }).load(item.url));
+        const el = blockElements(doc)[c.block];
+        if (!el) return;
+        bookRec.cfi = item.cfiFromElement(el);
+        bookRec.chapterIndex = c.section;
+        updatePercent(bookRec.cfi);
+        savePosition(0);
+      } catch (e) { console.warn("couldn't keep the place", e); }
+    }
+
     /** Light up the paragraph being read and keep it on screen. */
     async function follow(c: Chunk, frac: number, start: boolean) {
       if (!following) return;
       // screen off: don't turn pages nobody sees (they'd all play out, one after another, when the
       // screen comes back on); wake() goes straight to the voice instead
-      if (document.visibilityState === "hidden") return;
+      if (document.visibilityState === "hidden") { if (start) void keepPlace(c); return; }
       if (!start && Date.now() - lastTurn < 700) return;
       let page = loaded(c.section);
       if (!page && start) {

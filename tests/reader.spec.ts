@@ -628,6 +628,13 @@ test("screen off while reading aloud: no page turns meanwhile, the right page at
   // the voice reads on to a later page (a dozen paragraphs); the page doesn't move while nobody looks
   await page.waitForTimeout(8000);
   await expect(label).toHaveAttribute("data-cfi", firstPage!);
+  // …but the place in the book follows the voice, so the app opens there even after a reload
+  const saved = await page.evaluate(async () => {
+    const { db } = await import("/src/db.ts");
+    const books = await (await db()).getAll("books");
+    return books[0].cfi as string;
+  });
+  expect(saved).not.toBe(firstPage);
   await page.evaluate(() => (window as unknown as { screenOff(on: boolean): void }).screenOff(false));
   await expect(label).not.toHaveAttribute("data-cfi", firstPage!, { timeout: 5000 });
   await expect(frame.locator(".tts-current")).not.toHaveText("The Keeper");
