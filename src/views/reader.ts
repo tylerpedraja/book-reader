@@ -522,6 +522,18 @@ export async function readerView(root: HTMLElement, bookId: string) {
     if (e.clientY < vr.top || e.clientY > vr.bottom) setImmersive(false);
   });
 
+  // The book's font arrives a moment after a chapter is laid out and changes how many pages it
+  // takes; the reader didn't measure again, so the last pages of a chapter were cut off (and going
+  // back from the next chapter landed a couple of pages short of its end). Measure again when fonts load.
+  onEveryPage((contents) => {
+    const c = contents as unknown as { document: Document; expand(): void };
+    const fonts = c.document.fonts;
+    if (!fonts) return;
+    const again = () => { try { c.expand(); } catch { /* page gone */ } };
+    fonts.ready.then(again);
+    fonts.addEventListener("loadingdone", again);
+  });
+
   // Swipes inside the page
   onEveryPage((contents) => {
     let x0 = 0, y0 = 0;

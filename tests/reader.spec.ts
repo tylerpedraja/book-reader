@@ -531,6 +531,33 @@ test("tap the middle to fade the bars away; the page doesn't move; Ask stays", a
   await expect(label).toHaveAttribute("data-cfi", cfi!);
   expect(errors).toEqual([]);
 });
+test("back from a chapter's first page lands on its true last page, even when the font arrives late", async ({ page }) => {
+  test.skip(test.info().project.name !== "iphone", "single-page layout check");
+  await addSample(page);
+  await openBook(page);
+  const label = page.locator(".pos-label");
+  // forward until the next chapter starts
+  const section = async () => Number((await label.getAttribute("data-cfi"))!.match(/^epubcfi\(\/6\/(\d+)/)![1]);
+  const first = await section();
+  for (let i = 0; i < 40 && (await section()) === first; i++) { await page.keyboard.press("ArrowRight"); await page.waitForTimeout(150); }
+  expect(await section()).toBeGreaterThan(first);
+  await page.keyboard.press("ArrowLeft");
+  await expect.poll(section).toBe(first);
+  // the book's font arrives late and is wider: the chapter now takes several more pages
+  const frame = page.frameLocator(".viewer iframe").first();
+  await frame.locator("body").evaluate((b) => {
+    const d = b.ownerDocument;
+    const last = [...d.querySelectorAll("p")].filter((p) => (p.textContent ?? "").trim()).pop()!;
+    last.id = "the-end";
+    const st = d.createElement("style");
+    st.textContent = "html body p:not(#the-end) { padding-bottom: 60vh !important; }";
+    d.head.appendChild(st);
+    d.fonts.dispatchEvent(new Event("loadingdone"));
+  });
+  // still on the last page: the end of the chapter is what's showing
+  await expect(frame.locator("#the-end")).toBeInViewport({ timeout: 4000 });
+});
+
 test("read aloud: plays paragraph by paragraph, follows along, and keeps the audio", async ({ page }) => {
   const errors = watchErrors(page);
   // Test browsers here can't play sound: stand in for the speaker, each clip "plays" for 1 s.
