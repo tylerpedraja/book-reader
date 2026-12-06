@@ -19,24 +19,11 @@ export async function settingsView(root: HTMLElement) {
     type: "password",
     autocomplete: "off",
     spellcheck: false,
-    placeholder: "sk-ant-…",
-    value: s.apiKey,
-    onchange: async () => {
-      await save({ apiKey: keyInput.value.trim() });
-      toast(keyInput.value.trim() ? "API key saved on this phone" : "API key removed");
-    },
-  }) as HTMLInputElement;
-
-  const ttsKeyInput = h("input", {
-    id: "tts-key",
-    type: "password",
-    autocomplete: "off",
-    spellcheck: false,
     placeholder: "AIza…",
-    value: s.ttsKey,
+    value: s.geminiKey,
     onchange: async () => {
-      await save({ ttsKey: ttsKeyInput.value.trim() });
-      toast(ttsKeyInput.value.trim() ? "Read-aloud key saved on this phone" : "Read-aloud key removed");
+      await save({ geminiKey: keyInput.value.trim() });
+      toast(keyInput.value.trim() ? "API key saved on this phone" : "API key removed");
     },
   }) as HTMLInputElement;
 
@@ -53,14 +40,14 @@ export async function settingsView(root: HTMLElement) {
     class: "icon-btn",
     "aria-label": "Hear this voice",
     onclick: async () => {
-      const key = (await getSettings()).ttsKey;
-      if (!key) return toast("Add the read-aloud key first");
+      const key = (await getSettings()).geminiKey;
+      if (!key) return toast("Add the Gemini API key first");
       try {
         const cur = await getSettings();
         const lines = ["The beam swept the water every nine seconds, as it always had.", "And then, out in the dark, something answered it."];
         const bytes = cur.ttsEngine === "gemini"
-          ? await synthesizeGemini(lines, ["calm, even narration", "hushed, uneasy, strongly"], voiceSelect.value, cur.ttsGeminiModel, key)
-          : await synthesizeGemini([lines.join(" ")], [STEADY], voiceSelect.value, cur.ttsGeminiModel, key);
+          ? await synthesizeGemini(lines, ["calm, even narration", "hushed, uneasy, strongly"], voiceSelect.value, cur.ttsGeminiModel)
+          : await synthesizeGemini([lines.join(" ")], [STEADY], voiceSelect.value, cur.ttsGeminiModel);
         sample?.pause();
         sample = new Audio(URL.createObjectURL(new Blob([bytes], { type: audioType(bytes) })));
         await sample.play();
@@ -72,7 +59,7 @@ export async function settingsView(root: HTMLElement) {
 
   const audioMb = (await savedAudioSize()) / 1e6;
 
-  // what reading aloud has cost this month (voice and Claude's directions)
+  // what reading aloud has cost this month (voice and tone marks)
   const monthRecs = (await spendSince(startOfMonth())).recs;
   const voiceRecs = monthRecs.filter((r) => r.kind === "audio");
   const dirRecs = monthRecs.filter((r) => r.kind === "direction");
@@ -167,13 +154,13 @@ export async function settingsView(root: HTMLElement) {
         h("h2", { class: "label" }, "AI"),
         h("div", { class: "card list" },
           h("div", { class: "row stack" },
-            h("label", { for: "key" }, "Anthropic API key"),
+            h("label", { for: "key" }, "Gemini API key"),
             keyInput,
-            h("p", { class: "muted small" }, "Create one at console.anthropic.com → API keys, and set a monthly spend limit there too. The key stays on this phone and is never included in backups."),
+            h("p", { class: "muted small" }, "For answers, summaries and reading aloud. Create one at aistudio.google.com → Get API key (billing must be on for its project). The key stays on this phone and is never included in backups."),
           ),
           h("div", { class: "row" },
             h("span", {}, "Answers from"),
-            segmented("Default model", [["haiku", "Haiku ~0.2¢"], ["sonnet", "Sonnet ~2¢"]], s.defaultModel, (v) => save({ defaultModel: v })),
+            segmented("Default model", [["lite", "Flash-Lite ~0.4¢"], ["flash", "Flash ~1¢"]], s.defaultModel, (v) => save({ defaultModel: v })),
           ),
         ),
       ),
@@ -181,11 +168,6 @@ export async function settingsView(root: HTMLElement) {
       h("section", { class: "section" },
         h("h2", { class: "label" }, "Read aloud"),
         h("div", { class: "card list" },
-          h("div", { class: "row stack" },
-            h("label", { for: "tts-key" }, "Gemini API key"),
-            ttsKeyInput,
-            h("p", { class: "muted small" }, "Create one at aistudio.google.com → Get API key (billing must be on for its project). Kept on this phone, never in backups."),
-          ),
           h("div", { class: "row" },
             h("span", {}, "Reading style"),
             segmented("Reading style", [["chirp", "Steady"], ["gemini", "Expressive +1¢/h"]], s.ttsEngine, (v) => save({ ttsEngine: v })),
@@ -200,7 +182,7 @@ export async function settingsView(root: HTMLElement) {
             h("div", { class: "strong" }, formatUsd(voiceUsd + dirUsd)),
           ),
         ),
-        h("p", { class: "muted small" }, "Steady: one calm narration throughout. Expressive: Claude marks where the tone changes (hushed, tense, amused…) and how strongly, and the voice follows. Saved audio takes about 170 MB an hour (oldest is cleared past 1.5 GB)."),
+        h("p", { class: "muted small" }, "Steady: one calm narration throughout. Expressive: Gemini marks where the tone changes (hushed, tense, amused…) and how strongly, and the voice follows. Saved audio takes about 170 MB an hour (oldest is cleared past 1.5 GB)."),
         h("div", { class: "button-row" }, clearAudioBtn),
       ),
 

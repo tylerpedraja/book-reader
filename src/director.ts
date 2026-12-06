@@ -1,4 +1,4 @@
-// Expressive reading: Claude marks where the tone of a passage changes ("hushed, tense",
+// Expressive reading: Gemini marks where the tone of a passage changes ("hushed, tense",
 // "light and amused") and how strongly to perform it, a few passages at a time just ahead of the
 // voice. The passage is cut at those places and each stretch is read with its own direction.
 // Directions are kept on the phone, so a passage is only ever directed once.
@@ -48,7 +48,7 @@ export function cutAtMarks(text: string, marks: ToneMark[]): Directed {
   return { sentences, styles };
 }
 
-const BATCH_CHARS = 3500;      // passages per call to Claude, by length
+const BATCH_CHARS = 3500;      // passages per call, by length
 const FIRST_BATCH_CHARS = 700; // smaller first call, so the first sound comes quickly
 
 export function createDirector(book: BookRec, chapterTitle: (section: number) => string) {

@@ -1,5 +1,5 @@
-// A stand-in for the Anthropic API for local testing (no real calls, no cost).
-// Run: npm run mock-api, then start the app with VITE_API_BASE=http://localhost:8787
+// A stand-in for the Gemini API for local testing (no real calls, no cost).
+// Run: npm run mock-api, then start the app with VITE_GEMINI_BASE=http://localhost:8787
 import http from "node:http";
 
 const PORT = 8787;
@@ -14,47 +14,53 @@ http.createServer((req, res) => {
   let body = "";
   req.on("data", (c) => (body += c));
   req.on("end", async () => {
-    if (req.url.startsWith("/v1beta/interactions")) return interactions(req, res, body);
-    if (!req.url.startsWith("/v1/messages")) return res.writeHead(404, cors).end();
+    if (!req.url.startsWith("/v1beta/interactions")) return res.writeHead(404, cors).end();
     const p = JSON.parse(body || "{}");
-    if (req.headers["x-api-key"] === "bad") {
-      res.writeHead(401, { ...cors, "content-type": "application/json" });
-      return res.end(JSON.stringify({ type: "error", error: { type: "authentication_error", message: "invalid x-api-key" } }));
+    if (req.headers["x-goog-api-key"] === "bad") {
+      res.writeHead(400, { ...cors, "content-type": "application/json" });
+      return res.end(JSON.stringify({ error: { code: 400, message: "API key not valid. Please pass a valid API key." } }));
     }
-    const inputTokens = Math.ceil(JSON.stringify(p.messages ?? []).length / 4 + (p.system?.length ?? 0) / 4);
-    const last = p.messages?.at(-1)?.content ?? "";
-    const isSummary = String(last).includes("Summarize this chapter in at most 120 words");
-    const q = String(last).split("Question:").pop().trim().slice(0, 80);
-    const isDirection = String(p.system ?? "").includes("audiobook narrator");
-    const text = isDirection
-      ? JSON.stringify({ p: [...String(last).matchAll(/<passage n="\d+">\n([\s\S]*?)\n<\/passage>/g)].map((m) => {
-          // calm to start; tense, strongly, from the second sentence (if there is one)
-          const t = m[1];
-          const marks = [{ at: t.split(" ").slice(0, 4).join(" "), style: "calm, even narration", level: 1 }];
-          const second = t.match(/[.!?]["”’]?\s+(\S+(?:\s+\S+){0,3})/);
-          if (second) marks.push({ at: second[1], style: "hushed, tense", level: 4 });
-          return marks;
-        }) })
-      : isSummary
-      ? "Mock summary: the keeper receives news, and things change."
-      : `**Mock answer** (${p.model}). You asked: “${q}”. The context had ${inputTokens.toLocaleString()} tokens and ${(String(last).match(/<relevant_passages>/) ? "some" : "no")} matching passages.${String(last).includes('<passage id="1"') ? " The keeper keeps the light [1]." : ""}`;
-    const words = text.split(/(?<= )/);
-    res.writeHead(200, { ...cors, "content-type": "text/event-stream", "cache-control": "no-cache" });
-    const send = (event, data) => res.write(`event: ${event}\ndata: ${JSON.stringify({ type: event, ...data })}\n\n`);
-    send("message_start", { message: { id: "msg_mock", type: "message", role: "assistant", model: p.model, content: [], stop_reason: null, stop_sequence: null, usage: { input_tokens: inputTokens, output_tokens: 1 } } });
-    send("content_block_start", { index: 0, content_block: { type: "text", text: "" } });
-    for (const w of words) {
-      send("content_block_delta", { index: 0, delta: { type: "text_delta", text: w } });
-      await new Promise((r) => setTimeout(r, 25));
-    }
-    send("content_block_stop", { index: 0 });
-    send("message_delta", { delta: { stop_reason: "end_turn", stop_sequence: null }, usage: { output_tokens: 180 + words.length } });
-    send("message_stop", {});
-    res.end();
-    console.log(new Date().toISOString().slice(11, 19), p.model, isSummary ? "summary" : "question", `${inputTokens} in`);
+    if (p.response_format?.type === "audio") return speech(res, p);
+    return text(res, p);
   });
-}).listen(PORT, () => console.log(`mock Anthropic API on http://localhost:${PORT}`));
+}).listen(PORT, () => console.log(`mock Gemini API on http://localhost:${PORT}`));
 
+// Stand-in for Gemini text: answers, chapter summaries and tone marks, streamed as server-sent events.
+async function text(res, p) {
+  const turns = p.input ?? [];
+  const last = turns.at(-1)?.content?.map((c) => c.text).join("") ?? "";
+  const inputTokens = Math.ceil((JSON.stringify(turns).length + (p.system_instruction?.length ?? 0)) / 4);
+  const isSummary = last.includes("Summarize this chapter in at most 120 words");
+  const q = last.split("Question:").pop().trim().slice(0, 80);
+  const isDirection = String(p.system_instruction ?? "").includes("audiobook narrator");
+  const reply = isDirection
+    ? JSON.stringify({ p: [...last.matchAll(/<passage n="\d+">\n([\s\S]*?)\n<\/passage>/g)].map((m) => {
+        // calm to start; tense, strongly, from the second sentence (if there is one)
+        const t = m[1];
+        const marks = [{ at: t.split(" ").slice(0, 4).join(" "), style: "calm, even narration", level: 1 }];
+        const second = t.match(/[.!?]["”’]?\s+(\S+(?:\s+\S+){0,3})/);
+        if (second) marks.push({ at: second[1], style: "hushed, tense", level: 4 });
+        return marks;
+      }) })
+    : isSummary
+    ? "Mock summary: the keeper receives news, and things change."
+    : `**Mock answer** (${p.model}). You asked: “${q}”. The context had ${inputTokens.toLocaleString()} tokens and ${(last.match(/<relevant_passages>/) ? "some" : "no")} matching passages.${last.includes('<passage id="1"') ? " The keeper keeps the light [1]." : ""}`;
+  const words = reply.split(/(?<= )/);
+  const interaction = { id: "int_mock", object: "interaction", model: p.model, status: "in_progress" };
+  res.writeHead(200, { ...cors, "content-type": "text/event-stream", "cache-control": "no-cache" });
+  const send = (event, data) => res.write(`event: ${event}\r\ndata: ${JSON.stringify({ event_type: event, ...data })}\r\n\r\n`);
+  send("interaction.created", { interaction });
+  send("step.start", { index: 0, step: { type: "model_output" } });
+  for (const w of words) {
+    send("step.delta", { index: 0, delta: { type: "text", text: w } });
+    await new Promise((r) => setTimeout(r, 25));
+  }
+  send("step.stop", { index: 0 });
+  send("interaction.completed", { interaction: { ...interaction, status: "completed", usage: { total_input_tokens: inputTokens, total_cached_tokens: 0, total_output_tokens: words.length + 20, total_thought_tokens: 100 } } });
+  res.write("event: done\r\ndata: [DONE]\r\n\r\n");
+  res.end();
+  console.log(new Date().toISOString().slice(11, 19), p.model, isDirection ? "directions" : isSummary ? "summary" : "question", `${inputTokens} in`);
+}
 
 // A quiet tone, 2.5 ms per character (0.3–1.2 s), as WAV.
 function tone(text) {
@@ -69,12 +75,7 @@ function tone(text) {
 }
 
 // Stand-in for Gemini text-to-speech (Interactions API): checks each sentence carries a style.
-function interactions(req, res, body) {
-  const p = JSON.parse(body || "{}");
-  if (req.headers["x-goog-api-key"] === "bad") {
-    res.writeHead(400, { ...cors, "content-type": "application/json" });
-    return res.end(JSON.stringify({ error: { code: 400, message: "API key not valid. Please pass a valid API key." } }));
-  }
+function speech(res, p) {
   const content = p.input?.[0]?.content ?? [];
   const ok = p.model && content.length && content.every((c) => c.type === "text" && c.text && c.annotations?.[0]?.style);
   if (!ok) {

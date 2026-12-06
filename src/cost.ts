@@ -1,64 +1,58 @@
 import { db, type SpendRec } from "./db";
 
-/** Anthropic list prices, USD per million tokens. */
+/** List prices, USD per million tokens. Claude models stay listed so older records still read right. */
 interface Price { input: number; output: number; cacheRead?: number; longInput?: number; longOutput?: number; longFrom?: number }
 
-const PRICES: Record<string, Price> = {
-  // Claude Haiku 5.5: higher rate when the prompt is over 100K tokens
-  "claude-haiku-5-5": { input: 0.1, output: 0.5, longInput: 0.5, longOutput: 2.5, longFrom: 100_000 },
-  "claude-sonnet-5-5": { input: 2, output: 10, cacheRead: 0.1 },
-  "claude-sonnet-5": { input: 2, output: 10 },
-  "claude-opus-5-5": { input: 4, output: 20, cacheRead: 0.2 },
-  "claude-opus-5": { input: 5, output: 25 },
-  "claude-opus-4-8": { input: 5, output: 25 },
-};
-const UNKNOWN: Price = { input: 5, output: 25 }; // cautious guess for a model not listed
+const after2026 = () => Date.now() >= Date.UTC(2027, 0, 1);
+
+function prices(): Record<string, Price> {
+  return {
+    // Gemini 3.8 Flash: introductory price until the end of 2026, then double
+    "gemini-3.8-flash": after2026() ? { input: 1.5, output: 7.5, cacheRead: 0.15 } : { input: 0.75, output: 3.75, cacheRead: 0.075 },
+    "gemini-3.5-flash-lite": { input: 0.3, output: 2.5, cacheRead: 0.03 },
+    "claude-haiku-5-5": { input: 0.1, output: 0.5, longInput: 0.5, longOutput: 2.5, longFrom: 100_000 },
+    "claude-sonnet-5-5": { input: 2, output: 10, cacheRead: 0.1 },
+  };
+}
+const UNKNOWN: Price = { input: 1.5, output: 7.5 }; // cautious guess for a model not listed
 
 export const MODELS = {
-  haiku: "claude-haiku-5-5",
-  sonnet: "claude-sonnet-5-5",
+  lite: "gemini-3.5-flash-lite",
+  flash: "gemini-3.8-flash",
 } as const;
 
 export function modelLabel(model: string) {
+  if (model.includes("flash-lite")) return "Flash-Lite";
+  if (model.includes("flash")) return "Flash";
   if (model.includes("haiku")) return "Haiku";
   if (model.includes("sonnet")) return "Sonnet";
-  if (model.includes("opus")) return "Opus";
   return model;
 }
 
-export interface UsageLike {
-  input_tokens: number;
-  output_tokens: number;
-  cache_read_input_tokens?: number | null;
-  cache_creation_input_tokens?: number | null;
-}
+/** Tokens as Gemini counts them: input (cached part included) and output (thinking included). */
+export interface UsageLike { input: number; cached?: number; output: number }
 
 export function priceFor(model: string): { price: Price; known: boolean } {
-  const key = Object.keys(PRICES)
+  const p = prices();
+  const key = Object.keys(p)
     .sort((a, b) => b.length - a.length)
     .find((k) => model === k || model.startsWith(k + "-"));
-  return key ? { price: PRICES[key], known: true } : { price: UNKNOWN, known: false };
+  return key ? { price: p[key], known: true } : { price: UNKNOWN, known: false };
 }
 
 export function costOf(model: string, u: UsageLike) {
   const { price, known } = priceFor(model);
-  const cacheRead = u.cache_read_input_tokens ?? 0;
-  const cacheWrite = u.cache_creation_input_tokens ?? 0;
-  const prompt = u.input_tokens + cacheRead + cacheWrite;
-  const long = price.longFrom !== undefined && prompt > price.longFrom;
+  const cached = Math.min(u.cached ?? 0, u.input);
+  const long = price.longFrom !== undefined && u.input > price.longFrom;
   const inRate = long ? price.longInput! : price.input;
   const outRate = long ? price.longOutput! : price.output;
-  const usd =
-    (u.input_tokens * inRate +
-      cacheWrite * inRate * 1.25 +
-      cacheRead * (price.cacheRead ?? inRate * 0.1) +
-      u.output_tokens * outRate) / 1_000_000;
+  const usd = ((u.input - cached) * inRate + cached * (price.cacheRead ?? inRate) + u.output * outRate) / 1_000_000;
   return { usd, known };
 }
 
 /** Rough pre-send estimate from text length (about 4 characters per token). */
 export function estimate(model: string, promptChars: number, expectedOutputTokens = 600) {
-  return costOf(model, { input_tokens: Math.ceil(promptChars / 4), output_tokens: expectedOutputTokens }).usd;
+  return costOf(model, { input: Math.ceil(promptChars / 4), output: expectedOutputTokens }).usd;
 }
 
 export function formatUsd(usd: number) {

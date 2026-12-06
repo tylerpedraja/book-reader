@@ -1,81 +1,25 @@
-import Anthropic from "@anthropic-ai/sdk";
 import { db, getSettings, type BookRec, type ChapterRec, type ChatRec } from "./db";
 import { costOf, estimate, MODELS, recordSpend } from "./cost";
 import { bm25, chunk } from "./retrieval";
+import { generate, type Turn, type Usage } from "./gemini";
 
-/* ---------- client ---------- */
+export { NoKeyError, friendlyError } from "./gemini";
 
-function client(apiKey: string) {
-  return new Anthropic({
-    apiKey,
-    // The key lives only on this phone and requests go straight to Anthropic.
-    dangerouslyAllowBrowser: true,
-    baseURL: import.meta.env.VITE_API_BASE || undefined,
-    maxRetries: 2,
-  });
-}
-
-export class NoKeyError extends Error {
-  constructor() { super("Add your Anthropic API key in Settings first."); }
-}
-
-export function friendlyError(e: unknown): string {
-  if (e instanceof NoKeyError) return e.message;
-  if (e instanceof Anthropic.AuthenticationError) return "Your API key was rejected. Check it in Settings.";
-  if (e instanceof Anthropic.PermissionDeniedError) return "This API key isn't allowed to use that model.";
-  if (e instanceof Anthropic.RateLimitError) return "Too many requests right now. Try again in a minute.";
-  if (e instanceof Anthropic.BadRequestError) {
-    const msg = e.message.toLowerCase();
-    if (msg.includes("credit")) return "Your Anthropic account is out of credit. Add credit in the Anthropic Console.";
-    return `The request was rejected: ${e.message}`;
-  }
-  if (e instanceof Anthropic.APIConnectionError) return "Couldn't reach Anthropic. Check your connection.";
-  if (e instanceof Anthropic.APIError) return `Anthropic error ${e.status ?? ""}: ${e.message}`;
-  return e instanceof Error ? e.message : String(e);
-}
-
-type Msg = Anthropic.MessageParam;
-
-interface Result { text: string; model: string; usd: number; known: boolean; refused: boolean; usage: Anthropic.Usage }
+interface Result { text: string; model: string; usd: number; known: boolean; refused: boolean; usage: Usage }
 
 async function run(opts: {
   model: string;
   system: string;
-  messages: Msg[];
+  turns: Turn[];
   maxTokens: number;
+  thinking?: "low" | "medium" | "high";
+  json?: boolean;
   onText?: (t: string) => void;
 }): Promise<Result> {
-  const s = await getSettings();
-  if (!s.apiKey) throw new NoKeyError();
-  const c = client(s.apiKey);
-  let msg: Anthropic.Message | Anthropic.Beta.BetaMessage;
-  if (opts.model === MODELS.sonnet) {
-    // Sonnet: if it declines on a safety false-positive, the API retries on a fallback model.
-    const stream = c.beta.messages.stream({
-      model: opts.model,
-      max_tokens: opts.maxTokens,
-      system: opts.system,
-      messages: opts.messages as Anthropic.Beta.BetaMessageParam[],
-      output_config: { effort: "medium" },
-      betas: ["server-side-fallback-2026-07-01"],
-      fallbacks: "default",
-    });
-    if (opts.onText) stream.on("text", opts.onText);
-    msg = await stream.finalMessage();
-  } else {
-    const stream = c.messages.stream({
-      model: opts.model,
-      max_tokens: opts.maxTokens,
-      system: opts.system,
-      messages: opts.messages,
-      output_config: { effort: "low" },
-    });
-    if (opts.onText) stream.on("text", opts.onText);
-    msg = await stream.finalMessage();
-  }
-  const text = msg.content.map((b) => (b.type === "text" ? b.text : "")).join("");
-  const { usd, known } = costOf(msg.model, msg.usage);
-  return { text, model: msg.model, usd, known, refused: msg.stop_reason === "refusal", usage: msg.usage as Anthropic.Usage };
+  const r = await generate(opts);
+  const { usd, known } = costOf(r.model, r.usage);
+  const refused = !r.text.trim() && r.status !== "completed";
+  return { text: r.text, model: r.model, usd, known, refused, usage: r.usage };
 }
 
 async function logSpend(book: BookRec, kind: "question" | "summary" | "direction", r: Result) {
@@ -85,10 +29,10 @@ async function logSpend(book: BookRec, kind: "question" | "summary" | "direction
     bookTitle: book.title,
     kind,
     model: r.model,
-    inputTokens: r.usage.input_tokens,
-    outputTokens: r.usage.output_tokens,
-    cacheReadTokens: r.usage.cache_read_input_tokens ?? 0,
-    cacheWriteTokens: r.usage.cache_creation_input_tokens ?? 0,
+    inputTokens: r.usage.input,
+    outputTokens: r.usage.output,
+    cacheReadTokens: r.usage.cached,
+    cacheWriteTokens: 0,
     usd: r.usd,
     estimatedPrice: !r.known,
   });
@@ -196,7 +140,7 @@ export async function loadSummaries(bookId: string) {
   return new Map(list.map((s) => [s.index, s.text]));
 }
 
-/** Summaries for every chapter before the current one that doesn't have one yet (Haiku, ~0.1¢ each). */
+/** Summaries for every chapter before the current one that doesn't have one yet (Flash-Lite, ~0.2¢ each). */
 export async function ensureSummaries(
   book: BookRec,
   chapters: ChapterRec[],
@@ -210,12 +154,12 @@ export async function ensureSummaries(
   const worker = async () => {
     for (let c = todo.shift(); c; c = todo.shift()) {
       const r = await run({
-        model: MODELS.haiku,
+        model: MODELS.lite,
         maxTokens: 1500,
         system: "You write short, factual chapter summaries for a reader's notes.",
-        messages: [{
+        turns: [{
           role: "user",
-          content: `From “${book.title}”, ${label(c)}:\n\n<chapter>\n${c.text.slice(0, 240_000)}\n</chapter>\n\nSummarize this chapter in at most 120 words: the key events, who appears, and anything that changes. Use character names. No preamble.`,
+          text: `From “${book.title}”, ${label(c)}:\n\n<chapter>\n${c.text.slice(0, 240_000)}\n</chapter>\n\nSummarize this chapter in at most 120 words: the key events, who appears, and anything that changes. Use character names. No preamble.`,
         }],
       });
       await logSpend(book, "summary", r);
@@ -246,7 +190,7 @@ export interface AskOpts {
 
 export async function prepare(o: AskOpts) {
   const s = await getSettings();
-  const model = o.thinkHarder || s.defaultModel === "sonnet" ? MODELS.sonnet : MODELS.haiku;
+  const model = o.thinkHarder || s.defaultModel === "flash" ? MODELS.flash : MODELS.lite;
   const summaries = await loadSummaries(o.book.id);
   const { context, sources } = buildContext({
     book: o.book,
@@ -257,29 +201,32 @@ export async function prepare(o: AskOpts) {
     query: `${o.question} ${o.quote ?? ""}`,
     wholeChapter: o.wholeChapter,
   });
-  const prior: Msg[] = o.history
+  const prior: Turn[] = o.history
     .filter((h) => !h.error)
     .slice(-6)
-    .map((h) => ({ role: h.role, content: h.quote ? `About “${h.quote}”: ${h.text}` : h.text }));
-  // The API needs the conversation to start with the reader and alternate.
+    .map((h) => ({ role: h.role, text: h.quote ? `About “${h.quote}”: ${h.text}` : h.text }));
+  // The conversation starts with the reader and alternates.
   while (prior.length && prior[0].role !== "user") prior.shift();
   const latest = [
     context,
     o.quote ? `<highlighted_passage>\n${o.quote}\n</highlighted_passage>` : "",
     `Question: ${o.question}`,
   ].filter(Boolean).join("\n\n");
-  const messages: Msg[] = [...prior, { role: "user", content: latest }];
+  const turns: Turn[] = [...prior, { role: "user", text: latest }];
   const system = systemPrompt(o.book, s.spoilerSafe);
-  const chars = system.length + messages.reduce((a, m) => a + (typeof m.content === "string" ? m.content.length : 0), 0);
-  return { model, system, messages, sources, estimate: estimate(model, chars, model === MODELS.sonnet ? 900 : 500) };
+  const chars = system.length + turns.reduce((a, t) => a + t.text.length, 0);
+  // "Think harder" lets Flash reason more before answering
+  const thinking: "low" | "medium" = o.thinkHarder ? "medium" : "low";
+  return { model, system, turns, sources, thinking, estimate: estimate(model, chars, model === MODELS.flash ? 900 : 500) };
 }
 
 export async function ask(book: BookRec, p: Awaited<ReturnType<typeof prepare>>, onText: (t: string) => void) {
   const r = await run({
     model: p.model,
     system: p.system,
-    messages: p.messages,
-    maxTokens: p.model === MODELS.sonnet ? 6000 : 3000,
+    turns: p.turns,
+    maxTokens: p.model === MODELS.flash ? 6000 : 3000,
+    thinking: p.model === MODELS.flash ? p.thinking : undefined,
     onText,
   });
   await logSpend(book, "question", r);
@@ -302,9 +249,10 @@ export interface ToneMark { at: string; style: string; level: number }
 export async function writeDirections(book: BookRec, chapterTitle: string, passages: string[]): Promise<ToneMark[][]> {
   const body = passages.map((t, i) => `<passage n="${i + 1}">\n${t}\n</passage>`).join("\n");
   const r = await run({
-    model: MODELS.haiku,
+    model: MODELS.lite,
     system: DIRECTOR,
-    messages: [{ role: "user", content: `Book: ${book.title}${chapterTitle ? `\nChapter: ${chapterTitle}` : ""}\n\n${body}` }],
+    json: true,
+    turns: [{ role: "user", text: `Book: ${book.title}${chapterTitle ? `\nChapter: ${chapterTitle}` : ""}\n\n${body}` }],
     maxTokens: 200 + passages.reduce((a, t) => a + 40 + Math.ceil(t.length / 25), 0),
   });
   await logSpend(book, "direction", r);

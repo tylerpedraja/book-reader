@@ -266,11 +266,11 @@ export async function readerView(root: HTMLElement, bookId: string) {
       await d.put("books", { ...cur, cfi: bookRec.cfi, percent: bookRec.percent, chapterIndex: bookRec.chapterIndex, chapterFraction: bookRec.chapterFraction, lastOpened: Date.now() });
     }, 600);
 
-    // Moving into a new chapter: quietly summarize the ones finished (Haiku, ~0.1¢ each).
+    // Moving into a new chapter: quietly summarize the ones finished (Flash-Lite, ~0.2¢ each).
     if (pos.chapterIndex > lastChapterIndex) {
       lastChapterIndex = pos.chapterIndex;
       getSettings().then((s) => {
-        if (s.apiKey) ensureSummaries(bookRec, chapters, pos.chapterIndex).catch((e) => console.warn("summary failed", e));
+        if (s.geminiKey) ensureSummaries(bookRec, chapters, pos.chapterIndex).catch((e) => console.warn("summary failed", e));
       });
     }
   });
@@ -432,8 +432,8 @@ export async function readerView(root: HTMLElement, bookId: string) {
     async function startHere() {
       if (narrator.state() !== "idle") return narrator.toggle();
       const s = await getSettings();
-      if (!s.ttsKey) {
-        toast("Add a Gemini API key in Settings → Read aloud.", 5000);
+      if (!s.geminiKey) {
+        toast("Add your Gemini API key in Settings.", 5000);
         return;
       }
       following = true;

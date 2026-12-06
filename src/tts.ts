@@ -3,6 +3,7 @@
 // kept on the phone so hearing a passage again costs nothing.
 import { db, getSettings, type BookRec } from "./db";
 import { recordSpend } from "./cost";
+import { GeminiError, NoKeyError, post } from "./gemini";
 
 /** A few Gemini voices; any other Gemini voice name works too. */
 export const VOICES: [name: string, label: string][] = [
@@ -16,32 +17,14 @@ export const VOICES: [name: string, label: string][] = [
   ["Leda", "Leda · young"],
 ];
 
-/** How steady reading sounds (no directions from Claude). */
+/** How steady reading sounds (no tone marks). */
 export const STEADY = "calm, even audiobook narration";
 
-export class NoTtsKeyError extends Error {
-  constructor() { super("Add a Gemini API key in Settings to read aloud."); this.name = "NoTtsKeyError"; }
-}
+export { NoKeyError as NoTtsKeyError };
 
 /** Reading aloud was stopped before this clip was made (for example, over the spending limit). */
 export class StoppedError extends Error {
   constructor() { super("Stopped"); this.name = "StoppedError"; }
-}
-
-export class TtsError extends Error {
-  constructor(public status: number, detail?: string) {
-    super(ttsMessage(status, detail));
-    this.name = "TtsError";
-  }
-}
-
-function ttsMessage(status: number, detail = "") {
-  if (/API key not valid|API_KEY_INVALID/i.test(detail)) return "Google didn't accept the read-aloud key. Check it in Settings.";
-  if (/has not been used|is disabled|SERVICE_DISABLED/i.test(detail)) return "Turn on the Gemini API (Generative Language API) for this key's Google Cloud project, then try again.";
-  if (/billing/i.test(detail)) return "Google needs billing turned on for this key's project.";
-  if (status === 429) return "Google says too many requests. Try again in a minute.";
-  if (status === 0) return "Couldn't reach Google. Check your connection.";
-  return `Read aloud failed (${status})${detail ? `: ${detail}` : ""}`;
 }
 
 function b64ToBytes(s: string): ArrayBuffer {
@@ -90,11 +73,11 @@ export async function clip(book: BookRec, speech: Speech, beforeSpend?: (usd: nu
   const d = await db();
   const saved = await d.get("audio", key);
   if (saved) return { bytes: saved.bytes, type: saved.type, cached: true };
-  if (!s.ttsKey) throw new NoTtsKeyError();
+  if (!s.geminiKey) throw new NoKeyError();
 
   const estimate = geminiCost(s.ttsGeminiModel, speech.text.length, speech.text.length / 15);
   if (beforeSpend && !(await beforeSpend(estimate))) throw new StoppedError();
-  const bytes = await synthesizeGemini(sentences, styles, geminiVoice(s.ttsVoice), s.ttsGeminiModel, s.ttsKey);
+  const bytes = await synthesizeGemini(sentences, styles, geminiVoice(s.ttsVoice), s.ttsGeminiModel);
   const inputTokens = Math.ceil((speech.text.length + styles.join(" ").length) / 4);
   const outputTokens = Math.ceil(wavSeconds(bytes) * AUDIO_TOKENS_PER_SECOND);
   const usd = geminiCostTokens(s.ttsGeminiModel, inputTokens, outputTokens);
@@ -110,7 +93,6 @@ export async function clip(book: BookRec, speech: Speech, beforeSpend?: (usd: nu
 
 /* ---------- expressive reading: Gemini text-to-speech ---------- */
 
-const GEMINI_BASE = (import.meta.env.VITE_GEMINI_BASE as string | undefined) || "https://generativelanguage.googleapis.com";
 export const AUDIO_TOKENS_PER_SECOND = 25;
 
 /** Gemini TTS list prices, USD per million tokens (text in, audio out). Rates double on 1 Jan 2027. */
@@ -131,7 +113,7 @@ export function geminiCostTokens(model: string, inTokens: number, outTokens: num
 export function geminiCost(model: string, chars: number, seconds: number) {
   return geminiCostTokens(model, chars / 4, seconds * AUDIO_TOKENS_PER_SECOND);
 }
-/** Rough cost of an hour of listening, for the settings screen (expressive adds Claude's directions). */
+/** Rough cost of an hour of listening, for the settings screen (expressive adds the tone marks). */
 export function geminiHourly(model: string, expressive = false) {
   return geminiCost(model, 54_000, 3600) + (expressive ? 0.01 : 0);
 }
@@ -145,7 +127,7 @@ export function wavSeconds(bytes: ArrayBuffer) {
 }
 
 /** One request per passage; each sentence is its own turn with its own delivery direction. */
-export async function synthesizeGemini(sentences: string[], styles: string[], voice: string, model: string, key: string): Promise<ArrayBuffer> {
+export async function synthesizeGemini(sentences: string[], styles: string[], voice: string, model: string): Promise<ArrayBuffer> {
   const body = {
     model,
     input: [{
@@ -159,28 +141,12 @@ export async function synthesizeGemini(sentences: string[], styles: string[], vo
     response_format: { type: "audio" },
     generation_config: { speech_config: [{ voice }] },
   };
-  let r: Response;
-  try {
-    r = await fetch(`${GEMINI_BASE}/v1beta/interactions`, {
-      method: "POST",
-      headers: { "content-type": "application/json", "x-goog-api-key": key },
-      body: JSON.stringify(body),
-    });
-  } catch {
-    throw new TtsError(0);
-  }
-  if (!r.ok) {
-    let detail = "";
-    try { detail = (await r.json()).error?.message ?? ""; } catch { /* not JSON */ }
-    if (/Generative Language API has not been used|generativelanguage.*disabled|SERVICE_DISABLED/i.test(detail))
-      throw new TtsError(r.status, "Turn on the Gemini API (Generative Language API) for this key's Google Cloud project.");
-    throw new TtsError(r.status, detail);
-  }
+  const r = await post({ ...body, store: false });
   type Step = { type?: string; content?: { type?: string; data?: string }[] };
   const j = await r.json() as { steps?: Step[] };
   const audio = (j.steps ?? []).filter((s) => s.type === "model_output").flatMap((s) => s.content ?? []).filter((c) => c.type === "audio" && c.data);
   const data = audio[audio.length - 1]?.data;
-  if (!data) throw new TtsError(r.status, "no audio in the reply");
+  if (!data) throw new GeminiError(r.status, "no audio in the reply");
   return b64ToBytes(data);
 }
 

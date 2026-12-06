@@ -76,7 +76,7 @@ test("scripts inside a book never run", async ({ page }) => {
 test("ask a question and see its cost", async ({ page }) => {
   const errors = watchErrors(page);
   await page.goto("/#/settings");
-  await page.locator("#key").fill("sk-ant-test");
+  await page.locator("#key").fill("AIza-test-key-000000000000000000");
   await page.locator("#key").press("Tab");
   await expect(page.getByText("API key saved on this phone")).toBeVisible();
 
@@ -86,7 +86,7 @@ test("ask a question and see its cost", async ({ page }) => {
   await page.locator("#chat-q").fill("Who is the keeper?");
   await page.getByRole("button", { name: "Send" }).click();
   const answer = page.locator(".msg.assistant").last();
-  await expect(answer.locator(".msg-meta")).toContainText(/¢.*Haiku/, { timeout: 20_000 });
+  await expect(answer.locator(".msg-meta")).toContainText(/¢.*Flash-Lite/, { timeout: 20_000 });
 
   // The answer cites a passage; tapping the cite opens it in a preview.
   await answer.locator(".cite").first().click();
@@ -246,7 +246,7 @@ test("press and hold selects words with our bar, not the browser's", async ({ pa
 test("hold at the page edge to select across pages; prompts follow the selection", async ({ page }, info) => {
   test.skip(info.project.name !== "iphone", "touch screens");
   await page.goto("/#/settings");
-  await page.locator("#key").fill("sk-ant-test");
+  await page.locator("#key").fill("AIza-test-key-000000000000000000");
   await page.locator("#key").press("Tab");
   await addSample(page);
   await openBook(page);
@@ -551,9 +551,9 @@ test("read aloud: plays paragraph by paragraph, follows along, and keeps the aud
     asked.push(content.length === 1 && content[0].annotations[0].style === "calm, even audiobook narration" ? content[0].text : "NOT STEADY");
   });
   await page.goto("/#/settings");
-  await page.locator("#tts-key").fill("AIza-test-key-000000000000000000");
-  await page.locator("#tts-key").press("Tab");
-  await expect(page.getByText("Read-aloud key saved on this phone")).toBeVisible();
+  await page.locator("#key").fill("AIza-test-key-000000000000000000");
+  await page.locator("#key").press("Tab");
+  await expect(page.getByText("API key saved on this phone")).toBeVisible();
   await addSample(page);
   const frame = await openBook(page);
 
@@ -624,10 +624,10 @@ test("expressive reading: Claude marks tone changes, Gemini performs them, with 
     }
   });
   await page.goto("/#/settings");
-  await page.locator("#key").fill("sk-ant-test");
+  await page.locator("#key").fill("AIza-test-key-000000000000000000");
   await page.locator("#key").press("Tab");
-  await page.locator("#tts-key").fill("AIza-test-key-000000000000000000");
-  await page.locator("#tts-key").press("Tab");
+  await page.locator("#key").fill("AIza-test-key-000000000000000000");
+  await page.locator("#key").press("Tab");
   await page.getByRole("group", { name: "Reading style" }).getByRole("button", { name: /Expressive/ }).click();
   await expect(page.getByRole("group", { name: "Voice model" })).toContainText(/Flash-Lite ~\d+¢\/h/);
 

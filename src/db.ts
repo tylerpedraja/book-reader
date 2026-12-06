@@ -99,7 +99,7 @@ interface Schema extends DBSchema {
   directions: { key: string; value: DirectionRec };
 }
 
-/** How each sentence of a passage should sound, written by Claude for expressive reading. */
+/** How each stretch of a passage should sound, for expressive reading. */
 export interface DirectionRec { key: string; bookId: string; sentences: string[]; styles: string[] }
 
 /** A clip of read-aloud audio, kept so replaying a passage costs nothing. */
@@ -149,8 +149,8 @@ export async function deleteBook(id: string) {
 /* ---------- settings ---------- */
 
 export interface Settings {
-  apiKey: string;
-  defaultModel: "haiku" | "sonnet";
+  geminiKey: string;     // Google Gemini API key: answers, summaries and reading aloud
+  defaultModel: "lite" | "flash";
   weeklyLimit: number;   // USD
   monthlyLimit: number;  // USD
   askOver: number;       // USD per question
@@ -159,17 +159,16 @@ export interface Settings {
   fontSize: number;      // percent
   pageLayout: "auto" | "single" | "double"; // Auto: two pages when the screen is wide enough
   uniformStyle: boolean; // override each book's fonts, sizes and spacing so all books look alike
-  ttsKey: string;        // Gemini API key, for reading aloud
   ttsVoice: string;      // a Gemini voice ("Charon"; older "en-US-Chirp3-HD-Charon" names still work)
   ttsRate: number;       // playback speed
-  ttsEngine: "chirp" | "gemini"; // "chirp" (the old name) = steady, one calm style; "gemini" = expressive, directed by Claude
+  ttsEngine: "chirp" | "gemini"; // "chirp" (the old name) = steady, one calm style; "gemini" = expressive, with tone marks
   ttsGeminiModel: string;
   lastBackup?: number;
 }
 
 export const DEFAULT_SETTINGS: Settings = {
-  apiKey: "",
-  defaultModel: "haiku",
+  geminiKey: "",
+  defaultModel: "lite",
   weeklyLimit: 0.5,
   monthlyLimit: 2,
   askOver: 0.05,
@@ -177,7 +176,6 @@ export const DEFAULT_SETTINGS: Settings = {
   theme: "paper",
   fontSize: 100,
   uniformStyle: true,
-  ttsKey: "",
   ttsVoice: "Charon",
   ttsRate: 1,
   ttsEngine: "chirp",
@@ -189,8 +187,14 @@ let cached: Settings | null = null;
 
 export async function getSettings(): Promise<Settings> {
   if (!cached) {
-    const stored = (await (await db()).get("kv", "settings")) as Partial<Settings> | undefined;
-    cached = { ...DEFAULT_SETTINGS, ...(stored ?? {}) };
+    const stored = (await (await db()).get("kv", "settings")) as (Partial<Settings> & { apiKey?: string; ttsKey?: string; defaultModel?: string }) | undefined;
+    const { apiKey, ttsKey, ...rest } = stored ?? {};
+    cached = { ...DEFAULT_SETTINGS, ...rest } as Settings;
+    // Older versions used Claude (Anthropic key) plus a separate read-aloud key; now one Gemini key does both.
+    if (!cached.geminiKey && ttsKey?.startsWith("AIza")) cached.geminiKey = ttsKey;
+    if (cached.defaultModel !== "lite" && cached.defaultModel !== "flash") cached.defaultModel = (rest.defaultModel as string) === "sonnet" ? "flash" : "lite";
+    // forget the Anthropic key: it's no longer used
+    if (apiKey !== undefined || ttsKey !== undefined) await (await db()).put("kv", cached, "settings");
   }
   return cached;
 }

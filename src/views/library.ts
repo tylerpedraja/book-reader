@@ -135,7 +135,7 @@ export async function libraryView(root: HTMLElement) {
           h("a", { class: "icon-btn outlined", href: "#/settings", "aria-label": "Settings" }, icon("gear")),
         ),
       ),
-      !s.apiKey && h("a", { class: "notice", href: "#/settings" }, "Add your Anthropic API key in Settings to ask questions about your books."),
+      !s.geminiKey && h("a", { class: "notice", href: "#/settings" }, "Add your Gemini API key in Settings to ask about your books and read them aloud."),
       recent &&
         h("section", { class: "section" },
           h("h2", { class: "label" }, "Continue reading"),

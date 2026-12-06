@@ -132,7 +132,7 @@ export async function createChat(opts: {
   async function send(question: string, q?: string, mode?: { wholeChapter?: boolean; needSummaries?: boolean }) {
     if (busy || !question.trim()) return;
     const s = await getSettings();
-    if (!s.apiKey) {
+    if (!s.geminiKey) {
       status.textContent = new NoKeyError().message;
       return;
     }
@@ -221,7 +221,7 @@ export async function createChat(opts: {
       input,
       sendBtn,
     ),
-    h("label", { class: "harder", for: "chat-harder" }, harder, "Think harder", h("span", { class: "muted" }, " (Sonnet, ~2¢)")),
+    h("label", { class: "harder", for: "chat-harder" }, harder, "Think harder", h("span", { class: "muted" }, " (Flash, ~1¢)")),
   );
 
   const curTitle = () => shortTitle(opts.getPos().title ?? currentChapter(chapters, opts.getPos())?.title);

@@ -73,7 +73,7 @@ export async function spendingView(root: HTMLElement) {
           [...byModel].map(([m, rs]) => row(`Questions · ${m}`, `${rs.length} question${rs.length === 1 ? "" : "s"} · avg ${formatUsd(sum(rs) / rs.length)}`, sum(rs))),
           row("Chapter summaries", `${summaries.length} chapter${summaries.length === 1 ? "" : "s"} · made once, kept`, sum(summaries)),
           audio.length > 0 && row("Read aloud · voice", `about ${audioHours.toFixed(1)} h`, sum(audio)),
-          directions.length > 0 && row("Read aloud · directions", `${directions.length} batch${directions.length === 1 ? "" : "es"} of sentences directed by Haiku`, sum(directions)),
+          directions.length > 0 && row("Read aloud · directions", `${directions.length} batch${directions.length === 1 ? "" : "es"} of passages given tone marks`, sum(directions)),
         ),
       ),
       byBook.length > 0 &&
@@ -94,7 +94,7 @@ export async function spendingView(root: HTMLElement) {
           h("a", { class: "btn", href: "#/settings" }, "Limits"),
         ),
         details,
-        h("p", { class: "muted small" }, "Worked out from each answer’s token count and Anthropic’s prices. Your Anthropic billing page is the official total."),
+        h("p", { class: "muted small" }, "Worked out from token counts and Google’s list prices. Your Google Cloud billing page is the official total."),
       ),
     ),
   );
