@@ -600,6 +600,40 @@ test("read aloud: plays paragraph by paragraph, follows along, and keeps the aud
   expect(errors).toEqual([]);
 });
 
+test("screen off while reading aloud: no page turns meanwhile, the right page at once when it's back", async ({ page }) => {
+  test.skip(test.info().project.name !== "iphone", "page turns are an iPhone-layout check");
+  await page.addInitScript(() => {
+    type T = HTMLMediaElement & { _t?: number };
+    HTMLMediaElement.prototype.play = function (this: T) {
+      clearTimeout(this._t);
+      this._t = window.setTimeout(() => this.dispatchEvent(new Event("ended")), 300);
+      return Promise.resolve();
+    };
+    HTMLMediaElement.prototype.pause = function (this: T) { clearTimeout(this._t); };
+    // the test can turn the "screen" off and on
+    let hidden = false;
+    Object.defineProperty(document, "visibilityState", { get: () => (hidden ? "hidden" : "visible") });
+    (window as unknown as { screenOff(on: boolean): void }).screenOff = (on) => { hidden = on; document.dispatchEvent(new Event("visibilitychange")); };
+  });
+  await page.goto("/#/settings");
+  await page.locator("#key").fill("AIza-test-key-000000000000000000");
+  await page.getByRole("button", { name: "Save", exact: true }).first().click();
+  await addSample(page);
+  const frame = await openBook(page);
+  const label = page.locator(".pos-label");
+  await page.getByRole("button", { name: "Read aloud" }).click();
+  await expect(frame.locator(".tts-current")).toHaveText("The Keeper", { timeout: 10_000 });
+  const firstPage = await label.getAttribute("data-cfi");
+  await page.evaluate(() => (window as unknown as { screenOff(on: boolean): void }).screenOff(true));
+  // the voice reads on to a later page (a dozen paragraphs); the page doesn't move while nobody looks
+  await page.waitForTimeout(8000);
+  await expect(label).toHaveAttribute("data-cfi", firstPage!);
+  await page.evaluate(() => (window as unknown as { screenOff(on: boolean): void }).screenOff(false));
+  await expect(label).not.toHaveAttribute("data-cfi", firstPage!, { timeout: 5000 });
+  await expect(frame.locator(".tts-current")).not.toHaveText("The Keeper");
+  await expect(frame.locator(".tts-current")).toBeInViewport();
+});
+
 test("read aloud without a key says where to add one", async ({ page }) => {
   await addSample(page);
   await openBook(page);
@@ -772,6 +806,35 @@ test("one recording of several paragraphs is cut back at the pauses between them
   });
   // each cut lands in the middle of the 0.5 s pause
   expect(r).toEqual([1.25, 1.15, 1.75]);
+});
+
+test("gaps between paragraphs: quick turns in a conversation, a breath at a new subject", async ({ page }) => {
+  await page.goto("/");
+  const r = await page.evaluate(async () => {
+    const { paragraphPause } = await import("/src/narrator.ts");
+    const { tightWav, wavSeconds } = await import("/src/tts.ts");
+    const said = "“Where were you?” she asked.", reply = "“Out.”", narr = "The ship came in at dawn.", next = "By noon the docks were empty.";
+    // a clip with 0.6 s of quiet before and 0.8 s after 1 s of voice
+    const rate = 8000, pcm: number[] = [];
+    for (let i = 0; i < rate * 0.6; i++) pcm.push(0);
+    for (let i = 0; i < rate * 1; i++) pcm.push(Math.round(3000 * Math.sin(i / 3)));
+    for (let i = 0; i < rate * 0.8; i++) pcm.push(0);
+    const b = new ArrayBuffer(44 + pcm.length * 2), v = new DataView(b);
+    const str = (o: number, t: string) => { for (let i = 0; i < t.length; i++) v.setUint8(o + i, t.charCodeAt(i)); };
+    str(0, "RIFF"); v.setUint32(4, 36 + pcm.length * 2, true); str(8, "WAVE"); str(12, "fmt "); v.setUint32(16, 16, true);
+    v.setUint16(20, 1, true); v.setUint16(22, 1, true); v.setUint32(24, rate, true); v.setUint32(28, rate * 2, true);
+    v.setUint16(32, 2, true); v.setUint16(34, 16, true); str(36, "data"); v.setUint32(40, pcm.length * 2, true);
+    pcm.forEach((x, i) => v.setInt16(44 + i * 2, x, true));
+    return {
+      turn: paragraphPause(said, reply), into: paragraphPause(narr, said), subject: paragraphPause(narr, next),
+      tight: Math.round(wavSeconds(tightWav(b, 300)!) * 100) / 100,
+    };
+  });
+  expect(r.turn).toBeLessThan(200);
+  expect(r.into).toBeLessThan(r.subject);
+  expect(r.subject).toBeGreaterThanOrEqual(600);
+  // 0.3 s chosen + 0.04 s kept before + 1 s voice + 0.12 s kept after
+  expect(r.tight).toBe(1.46);
 });
 
 test("Google says slow down: wait and try again", async ({ page }) => {

@@ -298,6 +298,7 @@ export async function readerView(root: HTMLElement, bookId: string) {
     let lastTurn = 0;
     let marked: Element | null = null;
     let current: Chunk | undefined;
+    let lastFrac = 0;
 
     const playBtn = h("button", { class: "icon-btn listen-play", "aria-label": "Pause", onclick: () => narrator.toggle() }, icon("pause", 22));
     const rateBtn = h("button", { class: "icon-btn listen-rate", "aria-label": "Reading speed", onclick: () => cycleRate() }, `${settings.ttsRate}×`);
@@ -326,6 +327,7 @@ export async function readerView(root: HTMLElement, bookId: string) {
       director: createDirector(bookRec, (section) => chapterFor(section)?.title ?? ""),
       onChunk: (c) => {
         current = c;
+        lastFrac = 0;
         follow(c, 0, true);
         if ("mediaSession" in navigator) {
           const art = coverBlob(bookRec);
@@ -337,7 +339,7 @@ export async function readerView(root: HTMLElement, bookId: string) {
           });
         }
       },
-      onProgress: (c, f) => follow(c, f, false),
+      onProgress: (c, f) => { lastFrac = f; follow(c, f, false); },
       onState: (st) => {
         bar.hidden = st === "idle";
         shell.classList.toggle("listening", st !== "idle");
@@ -392,6 +394,9 @@ export async function readerView(root: HTMLElement, bookId: string) {
     /** Light up the paragraph being read and keep it on screen. */
     async function follow(c: Chunk, frac: number, start: boolean) {
       if (!following) return;
+      // screen off: don't turn pages nobody sees (they'd all play out, one after another, when the
+      // screen comes back on); wake() goes straight to the voice instead
+      if (document.visibilityState === "hidden") return;
       if (!start && Date.now() - lastTurn < 700) return;
       let page = loaded(c.section);
       if (!page && start) {
@@ -446,6 +451,13 @@ export async function readerView(root: HTMLElement, bookId: string) {
       bar, btn,
       stop: () => narrator.stop(),
       state: () => narrator.state(),
+      /** Back from the lock screen: show the page the voice is on, in one move. */
+      async wake() {
+        if (!current || !following || narrator.state() === "idle") return false;
+        lastTurn = 0;
+        await follow(current, lastFrac, true);
+        return true;
+      },
       userMoved() {
         if (ourMove || narrator.state() === "idle") return;
         following = false;
@@ -757,6 +769,11 @@ export async function readerView(root: HTMLElement, bookId: string) {
   }
   const onVisibility = () => {
     if (document.visibilityState === "hidden") { hiddenAt = Date.now(); return; }
+    // reading aloud: go straight to where the voice is (drawing the page again first if it's blank)
+    if (listen.state() !== "idle") {
+      void (pageIsBlank() ? redraw() : Promise.resolve()).then(() => listen.wake());
+      return;
+    }
     // blank: draw it again; away a while (and not reading aloud): redraw anyway, it's cheap and safe
     if (pageIsBlank() || (Date.now() - hiddenAt > 60_000 && listen.state() === "idle")) void redraw();
   };

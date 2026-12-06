@@ -2,7 +2,7 @@
 // made ahead, and plays it through one <audio> element (so it keeps going with the screen locked).
 import type { Book } from "epubjs";
 import { getSettings, type BookRec } from "./db";
-import { BLOCK, blockElements, blockText, clips, savedClip, silence, splitForSpeech, StoppedError, type Clip, type Speech } from "./tts";
+import { BLOCK, blockElements, blockText, clips, savedClip, silence, splitForSpeech, StoppedError, tightWav, type Clip, type Speech } from "./tts";
 import type { Director } from "./director";
 
 export interface Chunk {
@@ -15,7 +15,21 @@ export interface Chunk {
   pause: number;   // milliseconds of quiet before it (after a heading, at a scene break, between chapters)
 }
 
-const PAUSE = { chapter: 2500, scene: 1500, heading: 900, paragraph: 250 };
+// Quiet before a piece. Between paragraphs it depends on what kind of break it is: a line of
+// dialogue answering the one before is a quick turn, not a new thought; a new subject gets a breath.
+const PAUSE = { chapter: 2500, scene: 1500, heading: 900, paragraph: 650, aside: 350, turn: 120, sentence: 60 };
+
+/** Someone speaking in this paragraph: an opening quote mark, or a dash at the start (some books). */
+export const isDialogue = (t: string) => /(^|[\s(\[—–-])["“‘«„]/.test(t) || /^\s*[—–]\s*\S/.test(t);
+
+/** The quiet between two paragraphs with nothing marked between them. */
+export function paragraphPause(before: string | undefined, after: string) {
+  if (before === undefined) return PAUSE.paragraph;
+  const a = isDialogue(before), b = isDialogue(after);
+  if (a && b) return PAUSE.turn;          // back-and-forth conversation
+  if (a || b) return PAUSE.aside;         // into or out of a conversation
+  return PAUSE.paragraph;                 // narration to narration: a change of subject, or a beat
+}
 
 export type NarratorState = "idle" | "loading" | "playing" | "paused";
 
@@ -55,6 +69,7 @@ export function createNarrator(o: NarratorOpts) {
         const index = new Map(kept.map((el, i) => [el, i]));
         // walk everything in order, so scene breaks (a rule, or a line of * * *) become pauses
         let pending = 0;
+        let prevText: string | undefined;
         for (const el of Array.from(doc.querySelectorAll(`${BLOCK},hr`))) {
           const block = index.get(el);
           if (block === undefined) {
@@ -67,10 +82,11 @@ export function createNarrator(o: NarratorOpts) {
           splitForSpeech(full).forEach((text, part) => {
             const at = full.indexOf(text, offset);
             offset = at >= 0 ? at : offset;
-            out.push({ section, block, part, offset, text, i: out.length, pause: part === 0 ? Math.max(pending, PAUSE.paragraph) : 0 });
+            out.push({ section, block, part, offset, text, i: out.length, pause: part === 0 ? Math.max(pending, paragraphPause(prevText, full)) : PAUSE.sentence });
             offset += text.length;
           });
           pending = /^h[1-6]$/.test(el.localName) ? PAUSE.heading : 0;
+          prevText = full;
         }
         return out;
       })().catch((e) => { console.warn("read aloud: couldn't read section", section, e); return []; });
@@ -175,6 +191,12 @@ export function createNarrator(o: NarratorOpts) {
       return stop();
     }
     if (g !== gen) return;
+    // the pause goes inside the clip (its own loose quiet trimmed first): one clip per paragraph,
+    // so the gap is exactly the one chosen above, with no extra wait for a second clip to load
+    if (!inPause) {
+      const tight = tightWav(c.bytes, e.pause * o.rate);
+      if (tight) { c = { ...c, bytes: tight, type: "audio/wav" }; e.pause = 0; }
+    }
     if (e.pause > 0) {
       // play the quiet first, through the same element, so it carries on with the screen locked
       const ms = e.pause;

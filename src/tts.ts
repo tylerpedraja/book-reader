@@ -208,6 +208,40 @@ export function splitWav(bytes: ArrayBuffer, lengths: number[]): ArrayBuffer[] |
   return lengths.map((_, k) => makeWav(w, pcm.slice(edges[k] * step, edges[k + 1] * step)));
 }
 
+/**
+ * The clip with its own quiet at either end cut down (the voice leaves different amounts each time,
+ * and a group cut in its pauses leaves half a pause on each side), then `padMs` of quiet in front:
+ * so the gap before a paragraph is the one we choose. Not a WAV: unchanged (undefined).
+ */
+export function tightWav(bytes: ArrayBuffer, padMs: number, keepLeadMs = 40, keepTailMs = 120): ArrayBuffer | undefined {
+  const w = readWav(bytes);
+  if (!w) return undefined;
+  const frameSamples = Math.max(1, Math.round(w.rate / 100)); // 10 ms
+  const step = frameSamples * w.channels * 2;
+  const frames = Math.floor(w.length / step);
+  if (!frames) return undefined;
+  const v = new DataView(bytes, w.data, frames * step);
+  const level = new Float32Array(frames);
+  let peak = 0;
+  for (let f = 0; f < frames; f++) {
+    let sum = 0;
+    for (let i = 0; i < frameSamples * w.channels; i++) { const x = v.getInt16((f * frameSamples * w.channels + i) * 2, true); sum += x * x; }
+    level[f] = Math.sqrt(sum / (frameSamples * w.channels));
+    peak = Math.max(peak, level[f]);
+  }
+  const quiet = Math.max(peak * 0.04, 60);
+  let a = 0, b = frames;
+  while (a < b && level[a] < quiet) a++;
+  while (b > a && level[b - 1] < quiet) b--;
+  if (a >= b) return undefined; // all quiet: leave it alone
+  a = Math.max(0, a - Math.round(keepLeadMs / 10));
+  b = Math.min(frames, b + Math.round(keepTailMs / 10));
+  const pad = Math.round((padMs / 1000) * w.rate) * w.channels * 2;
+  const pcm = new Uint8Array(pad + (b - a) * step); // starts zeroed: the quiet in front
+  pcm.set(new Uint8Array(bytes, w.data + a * step, (b - a) * step), pad);
+  return makeWav(w, pcm);
+}
+
 /* ---------- expressive reading: Gemini text-to-speech ---------- */
 
 export const AUDIO_TOKENS_PER_SECOND = 25;
