@@ -44,7 +44,22 @@ export async function libraryView(root: HTMLElement) {
     },
   }) as HTMLInputElement;
 
-  const addButton = h("button", { class: "btn primary block", onclick: () => fileInput.click() }, icon("plus", 18), "Add EPUB from Files");
+  const addButton = h("button", { class: "pill add-pill", onclick: () => fileInput.click(), "aria-label": "Add EPUB from Files" }, icon("plus", 16), "Add");
+
+  // Filter the shelf by title or author as you type.
+  const grid = h("div", { class: "grid" });
+  const noMatch = h("p", { class: "muted empty", hidden: true }, "No books match.");
+  const searchBox = h("input", {
+    type: "search", class: "lib-search", placeholder: "Search title or author", "aria-label": "Search books by title or author",
+    enterkeyhint: "search", autocomplete: "off",
+    oninput: () => paintGrid(),
+  }) as HTMLInputElement;
+  function paintGrid() {
+    const q = searchBox.value.trim().toLowerCase();
+    const shown = q ? books.filter((b) => `${b.title} ${b.author}`.toLowerCase().includes(q)) : books;
+    grid.replaceChildren(...shown.map(tile));
+    noMatch.hidden = shown.length > 0;
+  }
 
   const recent = books.find((b) => b.lastOpened);
   const open = (b: BookRec) => (location.hash = `#/book/${encodeURIComponent(b.id)}`);
@@ -72,7 +87,8 @@ export async function libraryView(root: HTMLElement) {
       h("header", { class: "page-head" },
         h("h1", { class: "serif" }, "Library"),
         h("div", { class: "head-actions" },
-          h("a", { class: `chip-link${nearLimit ? " warn" : ""}`, href: "#/spending" }, icon("coin", 16), `${formatUsd(t.month)} this month`),
+          h("a", { class: `chip-link${nearLimit ? " warn" : ""}`, href: "#/spending" }, icon("coin", 16), formatUsd(t.month), h("span", { class: "chip-long" }, " this month")),
+          addButton,
           h("a", { class: "icon-btn outlined", href: "#/settings", "aria-label": "Settings" }, icon("gear")),
         ),
       ),
@@ -92,12 +108,14 @@ export async function libraryView(root: HTMLElement) {
         ),
       h("section", { class: "section grow" },
         h("h2", { class: "label" }, books.length ? `All books · ${books.length}` : "No books yet"),
+        books.length > 1 && searchBox,
         books.length
-          ? h("div", { class: "grid" }, books.map(tile))
+          ? [grid, noMatch]
           : h("p", { class: "muted empty" },
-              "Add a DRM-free EPUB from the Files app. Free classics: Project Gutenberg or Standard Ebooks. Books bought from Apple Books or Kindle are locked and won't open here."),
+              "Tap + Add to choose a DRM-free EPUB from the Files app. Free classics: Project Gutenberg or Standard Ebooks. Books bought from Apple Books or Kindle are locked and won't open here."),
       ),
-      h("div", { class: "page-foot" }, addButton, fileInput),
+      fileInput,
     ),
   );
+  paintGrid();
 }

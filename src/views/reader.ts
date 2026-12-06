@@ -3,6 +3,8 @@ import { bookBytes, db, getSettings, saveSettings, type BookRec } from "../db";
 import { getChapters } from "../epub";
 import { ensureSummaries, type Position } from "../ai";
 import { createChat } from "./chat";
+import { createSearchPanel } from "./search-panel";
+import { takePendingJump, setPendingJump, type Hit } from "../search";
 import { sanitizeBookDoc } from "../sanitize";
 import { currentHinge, watchHinge } from "../fold";
 import { h, icon, toast } from "../ui";
@@ -39,7 +41,10 @@ export async function readerView(root: HTMLElement, bookId: string) {
   const titleEl = h("div", { class: "reader-title" });
   const viewer = h("div", { class: "viewer" });
   const spine = h("div", { class: "spine", "aria-hidden": "true" });
-  const stage = h("div", { class: "stage" }, viewer, spine);
+  // Strips down the left and right edges: tap or swipe there to turn the page.
+  const edgeLeft = h("div", { class: "turn-edge left", role: "button", "aria-label": "Previous page" }, h("span"));
+  const edgeRight = h("div", { class: "turn-edge right", role: "button", "aria-label": "Next page" }, h("span"));
+  const stage = h("div", { class: "stage" }, viewer, spine, edgeLeft, edgeRight);
   const slider = h("input", { type: "range", min: 0, max: 1000, value: 0, disabled: true, "aria-label": "Position in book", class: "slider" }) as HTMLInputElement;
   const posLabel = h("span", { class: "muted small pos-label" }, "");
   const selBar = h("div", { class: "sel-bar", hidden: true });
@@ -50,20 +55,29 @@ export async function readerView(root: HTMLElement, bookId: string) {
     book: bookRec,
     chapters,
     getPos: () => pos,
-    onOpenChange: (open) => shell.classList.toggle("chat-open", open),
+    onOpenChange: (open) => { shell.classList.toggle("chat-open", open); if (open) search.close(); },
   });
 
   const askTab = h("button", { class: "ask-tab", "aria-label": "Slide out the chat", onclick: () => chat.open() },
     icon("chat", 18), h("span", {}, "Ask"));
-  const edgeZone = h("div", { class: "edge-zone", "aria-hidden": "true" });
-  const scrim = h("div", { class: "scrim", onclick: () => chat.close() });
+  const search = createSearchPanel({
+    bookId,
+    onJump: (hit, term) => jumpTo(hit, term),
+    onOpenChange: (open) => { shell.classList.toggle("search-open", open); if (open) chat.close(); },
+  });
+  const closePanels = () => { chat.close(); search.close(); };
+  const scrim = h("div", { class: "scrim", onclick: closePanels });
+  const aaBtn = h("button", { class: "icon-btn serif aa", "aria-label": "Text size and theme", "aria-expanded": "false", onclick: () => togglePopover("aa") }, "Aa");
+  const tocBtn = h("button", { class: "icon-btn", "aria-label": "Contents", "aria-expanded": "false", onclick: () => togglePopover("toc") }, icon("list"));
+  const findBtn = h("button", { class: "icon-btn", "aria-label": "Find in books", onclick: () => (search.isOpen() ? search.close() : search.open()) }, icon("search"));
 
   shell.append(
     h("header", { class: "bar top" },
       h("a", { class: "icon-btn", href: "#/", "aria-label": "Back to library" }, icon("back", 22)),
       titleEl,
-      h("button", { class: "icon-btn serif aa", "aria-label": "Text size and theme", onclick: () => togglePopover("aa") }, "Aa"),
-      h("button", { class: "icon-btn", "aria-label": "Contents", onclick: () => togglePopover("toc") }, icon("list")),
+      aaBtn,
+      findBtn,
+      tocBtn,
     ),
     stage,
     h("footer", { class: "bar bottom" },
@@ -72,10 +86,10 @@ export async function readerView(root: HTMLElement, bookId: string) {
     ),
     selBar,
     popover,
-    edgeZone,
     askTab,
     scrim,
     chat.el,
+    search.el,
   );
   root.replaceChildren(shell);
 
@@ -93,6 +107,12 @@ export async function readerView(root: HTMLElement, bookId: string) {
   rendition.themes.select(settings.theme);
   rendition.themes.font("Literata, Georgia, serif");
   rendition.themes.fontSize(`${settings.fontSize}%`);
+  // App feel inside the page too: no double-tap zoom, no bounce; long-press still selects text.
+  rendition.themes.default({
+    html: { "touch-action": "manipulation", "overscroll-behavior": "none", "-webkit-text-size-adjust": "100%" },
+    body: { "overscroll-behavior": "none" },
+    "::selection": { background: "rgba(47, 93, 138, 0.28)" },
+  });
   rendition.hooks.content.register((contents: { addStylesheet: (u: string) => void }) => contents.addStylesheet(FONT_CSS));
 
   /* ---------- book pose: one page each side of the hinge ---------- */
@@ -204,8 +224,8 @@ export async function readerView(root: HTMLElement, bookId: string) {
     if (target?.closest?.("a")) return;
     const sel = (e.view as Window | null)?.getSelection?.();
     if (sel && sel.toString().trim()) return;
-    if (!popover.hidden) return void (popover.hidden = true);
-    if (chat.isOpen()) return chat.close();
+    if (!popover.hidden) return closePopover();
+    if (chat.isOpen() || search.isOpen()) return closePanels();
     const frame = (e.view as Window | null)?.frameElement as HTMLElement | null;
     const x = (frame?.getBoundingClientRect().left ?? 0) + e.clientX;
     const r = stage.getBoundingClientRect();
@@ -224,16 +244,25 @@ export async function readerView(root: HTMLElement, bookId: string) {
     }, { passive: true });
   });
 
-  // Swipe in from the right edge to slide the chat out (wide screens)
-  let ex = 0;
-  edgeZone.addEventListener("pointerdown", (e) => { ex = e.clientX; edgeZone.setPointerCapture(e.pointerId); });
-  edgeZone.addEventListener("pointerup", (e) => { if (ex - e.clientX > 30) chat.open(); });
+  // Edge strips: tap to turn, or swipe across them.
+  for (const [edge, dir] of [[edgeLeft, -1], [edgeRight, 1]] as const) {
+    let x0 = 0;
+    edge.addEventListener("pointerdown", (e) => { x0 = e.clientX; edge.setPointerCapture(e.pointerId); edge.classList.add("pressed"); });
+    edge.addEventListener("pointercancel", () => edge.classList.remove("pressed"));
+    edge.addEventListener("pointerup", (e) => {
+      edge.classList.remove("pressed");
+      if (!popover.hidden) return closePopover();
+      const dx = e.clientX - x0;
+      if (Math.abs(dx) > 30) (dx < 0 ? next : prev)();
+      else (dir < 0 ? prev : next)();
+    });
+  }
 
   const onKey = (e: KeyboardEvent) => {
     if ((e.target as Element).closest("input,textarea")) return;
     if (e.key === "ArrowRight") next();
     if (e.key === "ArrowLeft") prev();
-    if (e.key === "Escape") { chat.close(); popover.hidden = true; }
+    if (e.key === "Escape") { closePanels(); closePopover(); }
   };
   window.addEventListener("keydown", onKey);
   rendition.on("keyup", onKey);
@@ -246,15 +275,25 @@ export async function readerView(root: HTMLElement, bookId: string) {
     selBar.replaceChildren(
       h("button", { class: "sel-btn strong", onclick: () => { clear(); chat.open(text); } }, icon("chat", 16), "Ask about this"),
       h("button", { class: "sel-btn", onclick: () => { clear(); chat.askNow("Explain this passage in plain words.", text); } }, "Explain"),
+      h("button", { class: "sel-btn", onclick: () => { clear(); search.open(text, "book"); } }, icon("search", 16), "Find in book"),
+      h("button", { class: "sel-btn", onclick: () => { clear(); search.open(text, "all"); } }, "All books"),
       h("button", { class: "sel-btn", onclick: async () => { await navigator.clipboard?.writeText(text).catch(() => {}); clear(); toast("Copied"); } }, "Copy"),
     );
     selBar.hidden = false;
   });
 
   /* ---------- Aa and contents ---------- */
+  function closePopover() {
+    popover.hidden = true;
+    aaBtn.setAttribute("aria-expanded", "false");
+    tocBtn.setAttribute("aria-expanded", "false");
+  }
+
   function togglePopover(kind: "aa" | "toc") {
-    if (!popover.hidden && popover.dataset.kind === kind) return void (popover.hidden = true);
+    if (!popover.hidden && popover.dataset.kind === kind) return closePopover();
     popover.dataset.kind = kind;
+    aaBtn.setAttribute("aria-expanded", String(kind === "aa"));
+    tocBtn.setAttribute("aria-expanded", String(kind === "toc"));
     if (kind === "aa") {
       const setSize = async (delta: number) => {
         const s = await getSettings();
@@ -289,13 +328,41 @@ export async function readerView(root: HTMLElement, bookId: string) {
           chapters.map((c) =>
             h("button", {
               class: `toc-item${c.index === chapterFor(pos.chapterIndex)?.index ? " current" : ""}`,
-              onclick: () => { popover.hidden = true; rendition.display(book.spine.get(c.index).href); },
+              onclick: () => { closePopover(); rendition.display(book.spine.get(c.index).href); },
             }, h("span", { class: "muted small" }, String(c.order)), c.title)),
         ),
       );
     }
     popover.hidden = false;
   }
+
+  /* ---------- search results: go to the place, highlight it briefly ---------- */
+  async function jumpTo(hit: Hit, term: string) {
+    if (hit.bookId !== bookId) {
+      setPendingJump({ bookId: hit.bookId, chapterIndex: hit.chapterIndex, n: hit.n, term });
+      location.hash = `#/book/${encodeURIComponent(hit.bookId)}`;
+      return;
+    }
+    const section = book.spine.get(hit.chapterIndex) as unknown as {
+      href: string; load(l: unknown): Promise<unknown>; find(q: string): { cfi: string }[];
+    };
+    let cfi: string | undefined;
+    try {
+      await section.load(book.load.bind(book));
+      const found = section.find(term);
+      cfi = found[Math.min(hit.n, found.length - 1)]?.cfi;
+    } catch (e) {
+      console.warn("find failed", e);
+    }
+    await rendition.display(cfi ?? section.href);
+    if (cfi) {
+      const hl = cfi;
+      rendition.annotations.highlight(hl, {}, undefined, "find-hl", { fill: "#F2C94C", "fill-opacity": "0.45" });
+      setTimeout(() => rendition.annotations.remove(hl, "highlight"), 4000);
+    }
+  }
+  const pending = takePendingJump(bookId);
+  if (pending) jumpTo({ bookId, chapterIndex: pending.chapterIndex, n: pending.n } as Hit, pending.term).catch(console.warn);
 
   /* ---------- keep the page fitted ---------- */
   const ro = new ResizeObserver(() => (rendition as unknown as { resize(): void }).resize());

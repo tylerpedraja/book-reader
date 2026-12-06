@@ -104,3 +104,59 @@ test("settings and spending screens render", async ({ page }) => {
   }
   expect(errors).toEqual([]);
 });
+
+test("edge strips turn pages; Aa and Contents show when open", async ({ page }) => {
+  const errors = watchErrors(page);
+  await addSample(page);
+  await openBook(page);
+  const label = page.locator(".pos-label");
+  const before = await label.textContent();
+  await page.getByRole("button", { name: "Next page" }).click();
+  await expect(label).not.toHaveText(before!);
+  const mid = await label.textContent();
+  await page.getByRole("button", { name: "Previous page" }).click();
+  await expect(label).not.toHaveText(mid!);
+
+  const aa = page.getByRole("button", { name: "Text size and theme" });
+  await aa.click();
+  await expect(aa).toHaveAttribute("aria-expanded", "true");
+  await aa.click();
+  await expect(aa).toHaveAttribute("aria-expanded", "false");
+  await expect(page.locator(".popover")).toBeHidden();
+  expect(errors).toEqual([]);
+});
+
+test("library search filters by title and author", async ({ page }) => {
+  await addSample(page);
+  await page.getByLabel("Choose EPUB files").setInputFiles(path.resolve("samples", "hostile.epub"));
+  await expect(page.getByRole("button", { name: /Open Hostile Test Book/ })).toBeVisible({ timeout: 20_000 });
+  const box = page.getByLabel("Search books by title or author");
+  await box.fill("gull");
+  await expect(page.getByRole("button", { name: /Open The Light at Gull Point/ })).toBeVisible();
+  await expect(page.getByRole("button", { name: /Open Hostile Test Book/ })).toBeHidden();
+  await box.fill("test author");
+  await expect(page.locator(".grid .tile")).toHaveCount(2);
+});
+
+test("find a word in this book and all books, then jump to it", async ({ page }) => {
+  const errors = watchErrors(page);
+  await addSample(page);
+  await page.getByLabel("Choose EPUB files").setInputFiles(path.resolve("samples", "hostile.epub"));
+  await expect(page.getByRole("button", { name: /Open Hostile Test Book/ })).toBeVisible({ timeout: 20_000 });
+  await openBook(page);
+
+  await page.getByRole("button", { name: "Find in books" }).click();
+  await page.locator("#find-q").fill("Silas Crane");
+  await expect(page.locator(".find-summary")).toContainText(/\d+ match/);
+  const hit = page.locator(".find-hit").first();
+  await expect(hit.locator("mark")).toHaveText(/silas crane/i);
+  await expect(hit).toContainText("ahead of you"); // chapter 3, reader is in chapter 1
+
+  await page.getByRole("button", { name: "All books" }).click();
+  await expect(page.locator(".find-group").filter({ hasText: "Hostile Test Book" })).toHaveCount(1);
+  await page.getByRole("button", { name: "This book" }).click();
+
+  await hit.click();
+  await expect(page.locator(".reader-title")).toContainText("The Debt", { timeout: 10_000 });
+  expect(errors).toEqual([]);
+});

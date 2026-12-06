@@ -51,7 +51,7 @@ test("book pose puts one page each side of the hinge", async ({ page }) => {
   // The chat drawer covers exactly the right-hand page.
   await page.locator(".ask-tab").click();
   await page.waitForTimeout(400);
-  const c = (await page.locator(".chat").boundingBox())!;
+  const c = (await page.locator(".chat:not(.search-panel)").boundingBox())!;
   expect(Math.abs(c.x - (HINGE_X + HINGE_W))).toBeLessThan(2);
 
   await page.screenshot({ path: "test-results/book-pose.png" });
