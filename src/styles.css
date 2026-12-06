@@ -298,6 +298,10 @@ a { color: var(--accent); }
 }
 
 /* ---------- book pose: Duo bent open, one page each side of the hinge (set by fold.ts) ---------- */
+/* selection tint: solid boxes in a see-through layer, so overlapping boxes (italics) don't darken */
+.sel-layer { position: absolute; inset: 0; pointer-events: none; z-index: 4; opacity: 0.28; overflow: hidden; }
+.sel-layer > div { position: absolute; background: var(--accent); border-radius: 2px; }
+:root[data-theme="dark"] .sel-layer { opacity: 0.4; }
 .spine { display: none; }
 .reader.book .spine {
   display: block; position: absolute; top: 0; bottom: 0; pointer-events: none; z-index: 5;

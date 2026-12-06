@@ -2,7 +2,7 @@
  * Our own text selection for touch screens. iPhone Safari always shows its Copy / Look Up /
  * Translate menu over a native selection and pages can't turn it off, so on touch the book
  * text isn't natively selectable: press and hold a word, drag to extend, let go.
- * The selection is drawn as tinted boxes over the words.
+ * The selection is drawn by the caller, over the page.
  */
 
 const WORD = /[\p{L}\p{N}'’\-]/u;
@@ -10,7 +10,34 @@ const HOLD_MS = 650; // long enough that a slow swipe is never mistaken for a ho
 const SLOP = 10; // px a finger may wander before the hold becomes a swipe
 
 
+const near = (r: Range, x: number, y: number, pad = 3) =>
+  Array.from(r.getClientRects()).some((b) => x >= b.left - pad && x <= b.right + pad && y >= b.top - pad && y <= b.bottom + pad);
+
+/** Fallback: look through the words of the element under the finger for the one whose box holds the point. */
+function wordByScan(doc: Document, x: number, y: number): Range | null {
+  let el = doc.elementFromPoint(x, y);
+  for (let depth = 0; el && depth < 3; depth++, el = el.parentElement) {
+    const walker = doc.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+    for (let n = walker.nextNode() as Text | null; n; n = walker.nextNode() as Text | null) {
+      for (const m of n.data.matchAll(/[\p{L}\p{N}'’\-]+/gu)) {
+        const r = doc.createRange();
+        r.setStart(n, m.index!);
+        r.setEnd(n, m.index! + m[0].length);
+        if (near(r, x, y, 1)) return r;
+      }
+    }
+  }
+  return null;
+}
+
 function wordAt(doc: Document, x: number, y: number): Range | null {
+  const r = caretWord(doc, x, y);
+  // Some books' styling confuses the browser's lookup; trust it only if the word is really under the finger.
+  if (r && near(r, x, y)) return r;
+  return wordByScan(doc, x, y) ?? r;
+}
+
+function caretWord(doc: Document, x: number, y: number): Range | null {
   // WebKit finds no text under the finger while text is unselectable, so lift that for a moment
   const html = doc.documentElement;
   html.classList.add("measuring");
@@ -46,6 +73,8 @@ export function installTouchSelect(doc: Document, opts: {
   onClear: () => void;
   /** Selecting across pages: hold the finger at a page edge to turn the page. */
   edge?: { at(clientX: number): -1 | 0 | 1; turn(dir: -1 | 1): boolean };
+  /** Draws the selection (outside the book page, so the book's own styling can't shift it). */
+  draw: (rects: DOMRect[]) => void;
   /** Called the moment a hold becomes a selection (for a haptic tap). */
   onStart?: () => void;
 }) {
@@ -57,10 +86,7 @@ export function installTouchSelect(doc: Document, opts: {
     @media (pointer: coarse) {
       html, body { -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; touch-action: none; }
     }
-    html.measuring, html.measuring body { -webkit-user-select: text !important; user-select: text !important; }
-    /* solid boxes in a see-through layer: where boxes overlap (italic, links) the tint stays even */
-    .reader-sel-layer { position: fixed; inset: 0; pointer-events: none; z-index: 2147483647; opacity: 0.28; }
-    .reader-sel-layer > div { position: fixed; background: rgb(47, 93, 138); }`;
+    html.measuring, html.measuring body { -webkit-user-select: text !important; user-select: text !important; }`;
   (doc.head ?? doc.documentElement).appendChild(style);
 
   let timer = 0, x0 = 0, y0 = 0;
@@ -73,20 +99,7 @@ export function installTouchSelect(doc: Document, opts: {
   let dwell = 0, lastX = 0, lastY = 0, dwellDir: -1 | 0 | 1 = 0;
   const EDGE_DWELL_MS = 650;
 
-  // Drawn as tinted boxes over the text: Safari won't paint ::highlight on unselectable text.
-  const layer = doc.createElement("div");
-  layer.className = "reader-sel-layer";
-  const paint = () => {
-    layer.replaceChildren();
-    if (!range) return layer.remove();
-    if (!layer.isConnected) doc.documentElement.appendChild(layer);
-    for (const b of Array.from(range.getClientRects())) {
-      if (b.width < 1) continue;
-      const box = doc.createElement("div");
-      box.style.cssText = `left:${b.left}px;top:${b.top}px;width:${b.width}px;height:${b.height}px`;
-      layer.appendChild(box);
-    }
-  };
+  const paint = () => opts.draw(range ? Array.from(range.getClientRects()).filter((b) => b.width >= 1) : []);
   const clear = () => {
     range = anchor = null;
     shown = false;

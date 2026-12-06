@@ -43,7 +43,8 @@ export async function readerView(root: HTMLElement, bookId: string) {
   // Strips down the left and right edges: tap or swipe there to turn the page.
   const edgeLeft = h("div", { class: "turn-edge left", role: "button", "aria-label": "Previous page" }, h("span"));
   const edgeRight = h("div", { class: "turn-edge right", role: "button", "aria-label": "Next page" }, h("span"));
-  const stage = h("div", { class: "stage" }, viewer, spine, edgeLeft, edgeRight);
+  const selLayer = h("div", { class: "sel-layer", "aria-hidden": "true" });
+  const stage = h("div", { class: "stage" }, viewer, selLayer, spine, edgeLeft, edgeRight);
   const slider = h("input", { type: "range", min: 0, max: 1000, value: 0, disabled: true, "aria-label": "Position in book", class: "slider" }) as HTMLInputElement;
   const posLabel = h("span", { class: "muted small pos-label" }, "");
   const selBar = h("div", { class: "sel-bar", hidden: true });
@@ -173,6 +174,11 @@ export async function readerView(root: HTMLElement, bookId: string) {
     slider.value = String(Math.round(pct * 1000));
   }
 
+  // Turning the page drops a finished selection (but not one still being dragged across pages).
+  rendition.on("relocated", () => {
+    const doc = (rendition.getContents() as unknown as { document: Document }[])[0]?.document;
+    if (clearSelection && !doc?.documentElement.dataset.selecting) clearSelection();
+  });
   rendition.on("relocated", (loc: {
     start: { cfi: string; index: number; displayed: { page: number; total: number } };
     end: { index: number; displayed: { page: number; total: number } };
@@ -268,6 +274,19 @@ export async function readerView(root: HTMLElement, bookId: string) {
   rendition.on("keyup", onKey);
 
   /* ---------- selection: ask about a passage ---------- */
+  // Selection tint, drawn over the page in the app (not inside the book, whose styling could shift it).
+  function drawSelection(rects: DOMRect[], frame: HTMLElement | null) {
+    selLayer.replaceChildren();
+    if (!frame || !rects.length) return;
+    const f = frame.getBoundingClientRect(), st = stage.getBoundingClientRect();
+    for (const r of rects) {
+      const box = document.createElement("div");
+      box.style.cssText = `left:${f.left + r.left - st.left}px;top:${f.top + r.top - st.top}px;width:${r.width}px;height:${r.height}px`;
+      selLayer.appendChild(box);
+    }
+  }
+  let clearSelection: (() => void) | null = null;
+
   // Put the bar just above the selected text, or below it if there's no room, never over it.
   function placeSelBar(rect: DOMRect | undefined, frame: HTMLElement | null) {
     const st = stage.getBoundingClientRect();
@@ -291,7 +310,8 @@ export async function readerView(root: HTMLElement, bookId: string) {
   }
 
   function showSelBar(text: string, clearSel: () => void, rect?: DOMRect, frame?: HTMLElement | null) {
-    const clear = () => { clearSel(); selBar.hidden = true; };
+    const clear = () => { clearSel(); selBar.hidden = true; clearSelection = null; };
+    clearSelection = clear;
     const btn = (label: string | (string | Node)[], onclick: () => void, cls = "sel-btn") =>
       h("button", { class: cls, onclick }, ...(Array.isArray(label) ? label : [label]));
     const main = () => selBar.replaceChildren(
@@ -314,6 +334,7 @@ export async function readerView(root: HTMLElement, bookId: string) {
   // Touch screens: our own press-and-hold selection (no iPhone Copy/Look Up menu).
   onEveryPage((contents) =>
     installTouchSelect(contents.document, {
+      draw: (rects) => drawSelection(rects, contents.window.frameElement as HTMLElement | null),
       onSelect: (text, clear, rect) => showSelBar(text, clear, rect, contents.window.frameElement as HTMLElement | null),
       onClear: () => { selBar.hidden = true; },
       onStart: haptic,

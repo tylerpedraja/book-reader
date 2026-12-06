@@ -322,7 +322,7 @@ test("a quick tap after a selection clears it and never selects", async ({ page 
     const at = (i: number) => { const r = doc.createRange(); r.setStart(t, i); r.setEnd(t, i + 1); const b = r.getBoundingClientRect(); return { x: b.left + b.width / 2, y: b.top + b.height / 2 }; };
     return { a: at(5), b: at(30) };
   });
-  const boxes = () => iframe.evaluate((f: HTMLIFrameElement) => f.contentDocument!.querySelectorAll(".reader-sel-layer > div").length);
+  const boxes = () => page.locator(".sel-layer > div").count();
 
   await fire("pointerdown", pts.a.x, pts.a.y);
   await page.waitForTimeout(800);
@@ -352,10 +352,7 @@ test("a quick tap after a selection clears it and never selects", async ({ page 
   await expect(page.locator(".sel-bar")).toBeVisible();
 
   // the tint is one see-through layer, so overlapping boxes (italics) don't darken
-  const op = await iframe.evaluate((f: HTMLIFrameElement) => {
-    const doc = f.contentDocument!; const l = doc.createElement("div"); l.className = "reader-sel-layer"; doc.body.append(l);
-    const o = getComputedStyle(l).opacity; l.remove(); return o;
-  });
+  const op = await page.locator(".sel-layer").evaluate((l) => getComputedStyle(l).opacity);
   expect(Number(op)).toBeLessThan(0.5);
 });
 

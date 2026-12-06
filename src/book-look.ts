@@ -60,6 +60,8 @@ export function styleBook(rendition: Rendition, theme: string, fontSize: number,
   rendition.themes.default({
     html: { "touch-action": "manipulation", "overscroll-behavior": "none", "-webkit-text-size-adjust": "100%" },
     body: { "overscroll-behavior": "none" },
+    // A book's own zoom throws off where touches land; text size is set by the app instead
+    "html, body": { zoom: "1 !important" },
     "::selection": { background: "rgba(47, 93, 138, 0.28)" },
     // Pictures fit inside one page instead of spilling over the text
     "img, svg, video": { "max-width": "100% !important", "max-height": "92vh !important", "object-fit": "contain", "break-inside": "avoid" },
