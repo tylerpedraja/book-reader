@@ -350,7 +350,7 @@ http.createServer(async (req, res) => {
         books.set(id, b);
       }
       b.startAt = Math.min(b.chunks.length - 1, Math.max(0, Number(j.startAt) || 0));
-      if (j.run !== undefined) b.running = !!j.run;
+      if (j.run !== undefined) { b.running = !!j.run; b.error = undefined; }
       saveBook(b);
       void work();
       return json(res, 200, progress(b), cors);
@@ -358,7 +358,7 @@ http.createServer(async (req, res) => {
     if (!b) return json(res, 404, { error: "this book isn't on the desktop" }, cors);
     if (req.method === "GET" && parts.length === 2) return json(res, 200, progress(b), cors);
     if (req.method === "POST" && (parts[2] === "start" || parts[2] === "pause")) {
-      b.running = parts[2] === "start"; saveBook(b); void work();
+      b.running = parts[2] === "start"; b.error = undefined; saveBook(b); void work();
       return json(res, 200, progress(b), cors);
     }
     if (req.method === "DELETE" && parts.length === 2) {

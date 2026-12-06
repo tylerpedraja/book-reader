@@ -8,10 +8,13 @@
 import sys, os, json, traceback
 import numpy as np, soundfile as sf, torch, librosa
 
+# Windows reads pipes in its old code page, which garbles curly quotes: the server writes UTF-8
+sys.stdin.reconfigure(encoding="utf-8")
+sys.stdout.reconfigure(encoding="utf-8")
 VOICE_MODEL, SPEAKER_MODEL = sys.argv[1], sys.argv[2]
 REF_TEXT = "I've lived here a long time now, and I expect I'll stay a while longer."
-SAME_ENOUGH = float(os.environ.get("SAME_ENOUGH", "0.88"))  # likeness to the reference; below this, make it again
-TRIES = int(os.environ.get("VOICE_TRIES", "3"))
+SAME_ENOUGH = float(os.environ.get("SAME_ENOUGH", "0.85"))  # likeness to the reference; below this, make it again
+TRIES = int(os.environ.get("VOICE_TRIES", "2"))
 BATCH = 12
 
 def say(o): sys.stdout.write(json.dumps(o) + "\n"); sys.stdout.flush()
