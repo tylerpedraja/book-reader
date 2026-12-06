@@ -235,40 +235,52 @@ export async function ask(book: BookRec, p: Awaited<ReturnType<typeof prepare>>,
 
 /* ---------- directions for expressive reading aloud ---------- */
 
-const DIRECTOR = `You direct an audiobook narrator. Read the passages, then mark only the places where the delivery should change: a shift in mood, a character starting to speak, rising tension, a release. Many passages need just one direction; a change can start mid-sentence.
+const DIRECTOR = `You direct an audiobook narrator who gives every character a voice of their own. Read the passages, then mark the places where the delivery should change: a character starting to speak, narration resuming after speech, a shift in mood, rising tension, a release. A change can start mid-sentence.
 For each change give:
-- "at": the first 3 to 6 words where it starts, copied exactly from the passage
-- "style": 2 to 6 words on how it sounds (for example "calm, even narration", "hushed, tense", "light and amused", "slow, heavy with grief", "sharp, urgent, rising")
+- "at": the first 3 to 6 words where it starts, copied exactly from the passage (for speech, start at the opening quote mark's first words)
+- "speaker": "narrator", or the name of the character speaking, exactly as it appears in the cast
+- "style": 2 to 6 words on the mood (for example "calm, even narration", "hushed, tense", "light and amused", "slow, heavy with grief", "sharp, urgent, rising")
 - "level": how strongly to perform it, 1 to 5. 1 = barely coloured, 2 = gentle, 3 = clearly felt, 4 = strong, 5 = full force (terror, sobbing, shouting). Plain description is 1. Keep 4 and 5 for the most intense moments.
-Every passage's first change starts at its first words, carrying on from the passage before if the mood hasn't changed.
-Reply with JSON only: {"p":[[{"at":"…","style":"…","level":1}],[…]]}, one array per passage, in order.`;
+Every passage's first change starts at its first words. Narration after a line of speech ("she said, turning away") is a new change back to "narrator".
+The cast lists the characters already given a voice, by name. Always reuse those names (never a second name for the same person). For anyone who speaks and isn't in the cast yet, add them under "cast" with "name" (their usual name in the book) and "voice": 8 to 15 words fixing how they always sound: gender, age, pitch, pace, accent, texture (for example "woman in her thirties, low warm voice, unhurried, faint Scottish lilt"). Base it on what the book says about them; keep it believable.
+Reply with JSON only: {"cast":[{"name":"…","voice":"…"}],"p":[[{"at":"…","speaker":"narrator","style":"…","level":1}],[…]]}, one array per passage, in order. "cast" holds only new characters.`;
 
-export interface ToneMark { at: string; style: string; level: number }
+export interface ToneMark { at: string; style: string; level: number; speaker?: string }
+/** How a character always sounds, so their lines are voiced the same way every time. */
+export interface Character { name: string; voice: string }
 
-/** Where the tone changes in each passage, how it should sound, and how strongly. */
-export async function writeDirections(book: BookRec, chapterTitle: string, passages: string[]): Promise<ToneMark[][]> {
+/** Where the tone changes in each passage, who is speaking, how it should sound and how strongly; plus any new characters. */
+export async function writeDirections(book: BookRec, chapterTitle: string, passages: string[], cast: Character[]): Promise<{ marks: ToneMark[][]; newCast: Character[] }> {
   const body = passages.map((t, i) => `<passage n="${i + 1}">\n${t}\n</passage>`).join("\n");
+  const castText = cast.length ? cast.map((c) => `- ${c.name}: ${c.voice}`).join("\n") : "(nobody yet)";
   const r = await run({
     model: MODELS.lite,
     system: DIRECTOR,
     json: true,
-    turns: [{ role: "user", text: `Book: ${book.title}${chapterTitle ? `\nChapter: ${chapterTitle}` : ""}\n\n${body}` }],
-    maxTokens: 200 + passages.reduce((a, t) => a + 40 + Math.ceil(t.length / 25), 0),
+    turns: [{ role: "user", text: `Book: ${book.title}${chapterTitle ? `\nChapter: ${chapterTitle}` : ""}\n\n<cast>\n${castText}\n</cast>\n\n${body}` }],
+    maxTokens: 400 + passages.reduce((a, t) => a + 60 + Math.ceil(t.length / 20), 0),
   });
   await logSpend(book, "direction", r);
   let parsed: unknown[] = [];
+  let newCast: Character[] = [];
   try {
-    const j = JSON.parse(r.text.slice(r.text.indexOf("{"), r.text.lastIndexOf("}") + 1)) as { p?: unknown };
+    const j = JSON.parse(r.text.slice(r.text.indexOf("{"), r.text.lastIndexOf("}") + 1)) as { p?: unknown; cast?: unknown };
     if (Array.isArray(j.p)) parsed = j.p;
+    if (Array.isArray(j.cast))
+      newCast = (j.cast as Record<string, unknown>[])
+        .filter((c) => c && typeof c.name === "string" && typeof c.voice === "string" && c.name.trim() && c.voice.trim())
+        .map((c) => ({ name: String(c.name).trim().slice(0, 60), voice: String(c.voice).trim().slice(0, 160) }));
   } catch { /* fall back below */ }
-  return passages.map((_, i) => {
-    const marks = Array.isArray(parsed[i]) ? (parsed[i] as Record<string, unknown>[]) : [];
-    return marks
+  const marks = passages.map((_, i) => {
+    const list = Array.isArray(parsed[i]) ? (parsed[i] as Record<string, unknown>[]) : [];
+    return list
       .filter((m) => m && typeof m === "object")
       .map((m) => ({
         at: String(m.at ?? "").slice(0, 120),
         style: String(m.style ?? "calm, even narration").slice(0, 80),
         level: Math.min(5, Math.max(1, Math.round(Number(m.level) || 1))),
+        speaker: typeof m.speaker === "string" ? m.speaker.trim().slice(0, 60) : undefined,
       }));
   });
+  return { marks, newCast };
 }

@@ -195,7 +195,7 @@ export async function settingsView(root: HTMLElement) {
             h("div", { class: "strong" }, formatUsd(voiceUsd + dirUsd)),
           ),
         ),
-        h("p", { class: "muted small" }, "Steady: one calm narration throughout. Expressive: Gemini marks where the tone changes (hushed, tense, amused…) and how strongly, and the voice follows. Saved audio takes about 170 MB an hour (oldest is cleared past 1.5 GB)."),
+        h("p", { class: "muted small" }, "Steady: one calm narration throughout. Expressive: Gemini marks where the tone changes (hushed, tense, amused…), how strongly, and who is speaking; each character gets one voice for the whole book. Saved audio takes about 170 MB an hour (oldest is cleared past 1.5 GB)."),
         h("div", { class: "button-row" }, clearAudioBtn),
       ),
 

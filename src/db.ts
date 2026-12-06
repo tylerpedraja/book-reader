@@ -143,6 +143,7 @@ export async function deleteBook(id: string) {
     for (const key of await s.index("byBook").getAllKeys(id)) await s.delete(key as never);
   }
   await tx.done;
+  await d.delete("kv", `cast|${id}`); // the characters' voices for this book
   // Spending records stay: they are the history of what was spent.
 }
 

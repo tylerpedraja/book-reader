@@ -617,10 +617,12 @@ test("expressive reading: Claude marks tone changes, Gemini performs them, with 
     HTMLMediaElement.prototype.pause = function (this: T) { clearTimeout(this._t); };
   });
   const sent: { model: string; content: { text: string; annotations: { style: string }[] }[] }[] = [];
+  const directions: string[] = [];
   page.on("request", (r) => {
     if (r.url().includes("/v1beta/interactions")) {
       const b = JSON.parse(r.postData() ?? "{}");
-      sent.push({ model: b.model, content: b.input[0].content });
+      if (b.response_format?.type === "audio") sent.push({ model: b.model, content: b.input[0].content });
+      else if (String(b.system_instruction).includes("audiobook narrator")) directions.push(b.input.at(-1).content[0].text);
     }
   });
   await page.goto("/#/settings");
@@ -635,7 +637,18 @@ test("expressive reading: Claude marks tone changes, Gemini performs them, with 
   await page.getByRole("button", { name: "Read aloud" }).click();
   await expect(frame.locator(".tts-current")).toContainText("Maren Holt", { timeout: 15_000 });
   await expect(frame.locator(".tts-current")).toContainText("She read it standing", { timeout: 15_000 });
+  await expect(frame.locator(".tts-current")).toContainText("A daughter", { timeout: 15_000 });
   await page.getByRole("button", { name: "Stop reading aloud" }).click();
+
+  // a character's lines carry their voice profile; the narration around them goes back to the narrator
+  const line = sent.find((s) => s.content.some((c) => c.text.startsWith("“A daughter,”")))!;
+  expect(line.content.map((c) => c.annotations[0].style)).toEqual([
+    "as Maren Holt (woman in her forties, low weathered voice, dry and unhurried): dry, quiet, gently",
+    "calm, even narration",
+  ]);
+  // once someone has a voice, later calls are told about them, so the voice stays the same
+  const later = directions.slice(1);
+  if (later.length) expect(later.every((d) => d.includes("Maren Holt: woman in her forties"))).toBe(true);
 
   // one request per passage, cut where the tone changes, each stretch with its direction and strength
   const maren = sent.find((s) => s.content[0].text.startsWith("Maren Holt"))!;
@@ -686,6 +699,28 @@ test("settings change only when Save is tapped", async ({ page }) => {
   // the debug log tools are behind five taps on the build number
   for (let i = 0; i < 5; i++) await page.getByText(/^Build /).click();
   await expect(page.getByRole("button", { name: "Copy debug log" })).toBeVisible();
+});
+
+test("characters keep one voice: names match the cast, narrators don't get one", async ({ page }) => {
+  await page.goto("/");
+  const r = await page.evaluate(async () => {
+    const { cutAtMarks, findCharacter } = await import("/src/director.ts");
+    const cast = [{ name: "Maren Holt", voice: "woman in her forties, low weathered voice" }, { name: "Pip", voice: "girl of nine, high, quick" }];
+    const cut = cutAtMarks("“If you stopped,” Pip asked, “would the ships crash?” Maren said that some might.", [
+      { at: "“If you stopped,”", speaker: "Pip", style: "curious", level: 1 },
+      { at: "Pip asked,", speaker: "narrator", style: "calm, even narration", level: 1 },
+      { at: "“would the ships crash?”", speaker: "pip", style: "worried", level: 3 },
+      { at: "Maren said that", speaker: "Narrator", style: "calm, even narration", level: 1 },
+    ], cast);
+    return { styles: cut.styles, maren: findCharacter(cast, "Maren")?.name, holt: findCharacter(cast, "holt")?.name, none: findCharacter(cast, "narrator") ?? null };
+  });
+  expect(r.styles).toEqual([
+    "as Pip (girl of nine, high, quick): curious",
+    "calm, even narration",
+    "as Pip (girl of nine, high, quick): worried, clearly felt",
+    "calm, even narration",
+  ]);
+  expect([r.maren, r.holt, r.none]).toEqual(["Maren Holt", "Maren Holt", null]);
 });
 
 test("tone marks cut a passage mid-sentence, through curly quotes, and drop marks they can't find", async ({ page }) => {

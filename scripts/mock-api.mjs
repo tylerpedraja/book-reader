@@ -33,19 +33,37 @@ async function text(res, p) {
   const isSummary = last.includes("Summarize this chapter in at most 120 words");
   const q = last.split("Question:").pop().trim().slice(0, 80);
   const isDirection = String(p.system_instruction ?? "").includes("audiobook narrator");
+  // the cast the app sent; Maren gets a voice the first time anyone speaks, and only then
+  const castKnown = /<cast>[\s\S]*Maren Holt:[\s\S]*<\/cast>/.test(last);
+  let speaks = false;
   const reply = isDirection
     ? JSON.stringify({ p: [...last.matchAll(/<passage n="\d+">\n([\s\S]*?)\n<\/passage>/g)].map((m) => {
-        // calm to start; tense, strongly, from the second sentence (if there is one)
         const t = m[1];
-        const marks = [{ at: t.split(" ").slice(0, 4).join(" "), style: "calm, even narration", level: 1 }];
+        const first4 = (s) => s.split(" ").slice(0, 4).join(" ");
+        const quote = t.match(/“[^”]*”/);
+        if (quote) {
+          // speech: Maren's voice for the quote, the narrator again after it
+          speaks = true;
+          const marks = [];
+          if (quote.index > 0) marks.push({ at: first4(t), speaker: "narrator", style: "calm, even narration", level: 1 });
+          marks.push({ at: first4(quote[0]), speaker: "Maren", style: "dry, quiet", level: 2 });
+          const after = t.slice(quote.index + quote[0].length).trim();
+          if (after) marks.push({ at: first4(after), speaker: "narrator", style: "calm, even narration", level: 1 });
+          return marks;
+        }
+        // calm to start; tense, strongly, from the second sentence (if there is one)
+        const marks = [{ at: first4(t), speaker: "narrator", style: "calm, even narration", level: 1 }];
         const second = t.match(/[.!?]["”’]?\s+(\S+(?:\s+\S+){0,3})/);
-        if (second) marks.push({ at: second[1], style: "hushed, tense", level: 4 });
+        if (second) marks.push({ at: second[1], speaker: "narrator", style: "hushed, tense", level: 4 });
         return marks;
-      }) })
+      }), cast: [] })
     : isSummary
     ? "Mock summary: the keeper receives news, and things change."
     : `**Mock answer** (${p.model}). You asked: “${q}”. The context had ${inputTokens.toLocaleString()} tokens and ${(last.match(/<relevant_passages>/) ? "some" : "no")} matching passages.${last.includes('<passage id="1"') ? " The keeper keeps the light [1]." : ""}`;
-  const words = reply.split(/(?<= )/);
+  const out = isDirection && speaks && !castKnown
+    ? reply.replace('"cast":[]', JSON.stringify({ cast: [{ name: "Maren Holt", voice: "woman in her forties, low weathered voice, dry and unhurried" }] }).slice(1, -1))
+    : reply;
+  const words = out.split(/(?<= )/);
   const interaction = { id: "int_mock", object: "interaction", model: p.model, status: "in_progress" };
   res.writeHead(200, { ...cors, "content-type": "text/event-stream", "cache-control": "no-cache" });
   const send = (event, data) => res.write(`event: ${event}\r\ndata: ${JSON.stringify({ event_type: event, ...data })}\r\n\r\n`);
