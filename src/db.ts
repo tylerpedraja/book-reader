@@ -4,8 +4,10 @@ export interface BookRec {
   id: string;
   title: string;
   author: string;
-  file: Blob;            // the EPUB itself
-  cover?: Blob;
+  // Raw bytes, not Blobs: iPhone Safari loses Blobs stored in IndexedDB
+  // ("The object can not be found here"). Old records may still hold a Blob.
+  file: ArrayBuffer | Blob;    // the EPUB itself
+  cover?: StoredImage | Blob;
   addedAt: number;
   lastOpened?: number;
   cfi?: string;          // reading position
@@ -14,6 +16,31 @@ export interface BookRec {
   chapterFraction?: number; // how far through that chapter, 0..1
   locations?: string;    // epub.js locations JSON (for % and the slider)
   chapterCount: number;  // readable chapters
+}
+
+export interface StoredImage { type: string; bytes: ArrayBuffer }
+
+export class BookFileLostError extends Error {
+  constructor() {
+    super("This book's file was lost by an older version of the app. Delete it from the library and add it again.");
+    this.name = "BookFileLostError";
+  }
+}
+
+/** The EPUB's bytes, from either the current or the old (Blob) storage format. */
+export async function bookBytes(b: BookRec): Promise<ArrayBuffer> {
+  if (b.file instanceof ArrayBuffer) return b.file;
+  try {
+    return await b.file.arrayBuffer();
+  } catch {
+    throw new BookFileLostError();
+  }
+}
+
+export function coverBlob(b: BookRec): Blob | undefined {
+  if (!b.cover) return undefined;
+  if (b.cover instanceof Blob) return b.cover;
+  return new Blob([b.cover.bytes], { type: b.cover.type });
 }
 
 export interface ChapterRec {

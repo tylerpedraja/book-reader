@@ -1,5 +1,5 @@
 import ePub, { type Rendition } from "epubjs";
-import { db, getSettings, saveSettings, type BookRec } from "../db";
+import { bookBytes, db, getSettings, saveSettings, type BookRec } from "../db";
 import { getChapters } from "../epub";
 import { ensureSummaries, type Position } from "../ai";
 import { createChat } from "./chat";
@@ -26,7 +26,7 @@ export async function readerView(root: HTMLElement, bookId: string) {
   bookRec.lastOpened = Date.now();
   await d.put("books", bookRec);
 
-  const book = ePub(await bookRec.file.arrayBuffer());
+  const book = ePub(await bookBytes(bookRec));
   await book.ready;
 
   const pos: Position = { chapterIndex: bookRec.chapterIndex ?? chapters[0]?.index ?? 0, fraction: bookRec.chapterFraction ?? 0 };

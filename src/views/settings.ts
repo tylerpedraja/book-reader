@@ -1,6 +1,7 @@
 import { getSettings, saveSettings, type Settings } from "../db";
 import { makeBackup, restoreBackup, shareOrDownload } from "../backup";
 import { h, icon, timeAgo, toast } from "../ui";
+import { BUILD, clearLog, copyLog } from "../log";
 
 export async function settingsView(root: HTMLElement) {
   const s = await getSettings();
@@ -153,6 +154,15 @@ export async function settingsView(root: HTMLElement) {
         ),
         h("p", { class: "muted small" },
           `Books, places, chats, summaries and spending. Deleting the Home Screen icon erases them, so back up now and then. ${s.lastBackup ? `Last backup: ${timeAgo(s.lastBackup)}.` : "No backup yet."}`),
+      ),
+
+      h("section", { class: "section" },
+        h("h2", { class: "label" }, `Troubleshooting · build ${BUILD}`),
+        h("div", { class: "button-row two" },
+          h("button", { class: "btn", onclick: () => copyLog() }, "Copy debug log"),
+          h("button", { class: "btn", onclick: () => { clearLog(); toast("Log cleared"); } }, "Clear log"),
+        ),
+        h("p", { class: "muted small" }, "Errors and warnings from this phone, plus phone model and screen size. No API key or book text. Paste it to Claude when something breaks."),
       ),
     ),
   );

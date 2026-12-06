@@ -1,4 +1,8 @@
 import "./styles.css";
+import { copyLog, installLogging } from "./log";
+import { h } from "./ui";
+
+installLogging();
 import { getSettings } from "./db";
 import { libraryView } from "./views/library";
 import { readerView } from "./views/reader";
@@ -23,8 +27,17 @@ async function route() {
     else await libraryView(app);
     cleanup = done || undefined;
   } catch (e) {
-    console.error(e);
-    app.textContent = `Something went wrong: ${e instanceof Error ? e.message : e}`;
+    console.error(`Opening ${hash} failed:`, e);
+    app.replaceChildren(
+      h("div", { class: "page" },
+        h("h1", { class: "serif" }, "Something went wrong"),
+        h("p", {}, e instanceof Error ? e.message : String(e)),
+        h("div", { class: "button-row two" },
+          h("a", { class: "btn", href: "#/" }, "Back to library"),
+          h("button", { class: "btn primary", onclick: () => copyLog() }, "Copy debug log"),
+        ),
+      ),
+    );
   }
 }
 

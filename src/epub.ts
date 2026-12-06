@@ -1,5 +1,5 @@
 import ePub from "epubjs";
-import { db, type BookRec, type ChapterRec } from "./db";
+import { db, type BookRec, type ChapterRec, type StoredImage } from "./db";
 
 const BLOCK = "p,h1,h2,h3,h4,h5,h6,li,blockquote,pre,tr,dt,dd,br,div,section,article";
 
@@ -46,10 +46,13 @@ export async function importEpub(file: File, onProgress?: (msg: string) => void)
     const author = (meta.creator || "").trim();
     const id = await hashId([title, author, String(file.size)]);
 
-    let cover: Blob | undefined;
+    let cover: StoredImage | undefined;
     try {
       const url = await book.coverUrl();
-      if (url) cover = await (await fetch(url)).blob();
+      if (url) {
+        const res = await fetch(url);
+        cover = { type: res.headers.get("content-type") || "image/jpeg", bytes: await res.arrayBuffer() };
+      }
     } catch { /* no cover */ }
 
     const toc = flattenToc(((await book.loaded.navigation).toc ?? []) as TocItem[]);
@@ -92,7 +95,7 @@ export async function importEpub(file: File, onProgress?: (msg: string) => void)
       id,
       title,
       author,
-      file: new Blob([buf], { type: "application/epub+zip" }),
+      file: buf,
       cover,
       addedAt: existing?.addedAt ?? Date.now(),
       chapterCount: chapters.length,

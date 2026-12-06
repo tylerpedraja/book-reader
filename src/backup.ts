@@ -1,27 +1,30 @@
-import { db, saveSettings, getSettings } from "./db";
+import { bookBytes, coverBlob, db, saveSettings, getSettings } from "./db";
 
-async function blobToB64(b: Blob) {
-  const bytes = new Uint8Array(await b.arrayBuffer());
+async function blobToB64(b: Blob | ArrayBuffer) {
+  const bytes = new Uint8Array(b instanceof ArrayBuffer ? b : await b.arrayBuffer());
   let s = "";
   for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
   return btoa(s);
 }
-function b64ToBlob(s: string, type: string) {
+function b64ToBytes(s: string): ArrayBuffer {
   const bin = atob(s);
   const bytes = new Uint8Array(bin.length);
   for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
-  return new Blob([bytes], { type });
+  return bytes.buffer;
 }
 
 /** Everything except the API key, as one JSON file. */
 export async function makeBackup(): Promise<File> {
   const d = await db();
   const books = await Promise.all(
-    (await d.getAll("books")).map(async (b) => ({
-      ...b,
-      file: await blobToB64(b.file),
-      cover: b.cover ? { type: b.cover.type, data: await blobToB64(b.cover) } : undefined,
-    })),
+    (await d.getAll("books")).map(async (b) => {
+      const c = coverBlob(b);
+      return {
+        ...b,
+        file: await blobToB64(await bookBytes(b)),
+        cover: c ? { type: c.type, data: await blobToB64(c) } : undefined,
+      };
+    }),
   );
   const { apiKey: _omit, ...settings } = await getSettings();
   const data = {
@@ -65,8 +68,8 @@ export async function restoreBackup(file: File) {
   for (const b of data.books ?? []) {
     await tx.objectStore("books").put({
       ...b,
-      file: b64ToBlob(b.file, "application/epub+zip"),
-      cover: b.cover ? b64ToBlob(b.cover.data, b.cover.type) : undefined,
+      file: b64ToBytes(b.file),
+      cover: b.cover ? { type: b.cover.type, bytes: b64ToBytes(b.cover.data) } : undefined,
     });
   }
   for (const c of data.chapters ?? []) await tx.objectStore("chapters").put(c);

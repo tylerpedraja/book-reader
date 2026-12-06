@@ -1,4 +1,4 @@
-import { db, deleteBook, getSettings, type BookRec } from "../db";
+import { coverBlob, db, deleteBook, getSettings, type BookRec } from "../db";
 import { importEpub } from "../epub";
 import { formatUsd, totals } from "../cost";
 import { cover, h, hideToast, icon, timeAgo, toast } from "../ui";
@@ -51,7 +51,7 @@ export async function libraryView(root: HTMLElement) {
 
   const tile = (b: BookRec) =>
     h("div", { class: "tile" },
-      h("button", { class: "tile-open", onclick: () => open(b), "aria-label": `Open ${b.title}` }, cover(b.title, b.cover)),
+      h("button", { class: "tile-open", onclick: () => open(b), "aria-label": `Open ${b.title}` }, cover(b.title, coverBlob(b))),
       h("div", { class: "tile-row" },
         h("span", { class: "muted small" }, progressLabel(b)),
         h("button", {
@@ -81,7 +81,7 @@ export async function libraryView(root: HTMLElement) {
         h("section", { class: "section" },
           h("h2", { class: "label" }, "Continue reading"),
           h("button", { class: "continue", onclick: () => open(recent) },
-            cover(recent.title, recent.cover, "cover cover-sm"),
+            cover(recent.title, coverBlob(recent), "cover cover-sm"),
             h("div", { class: "continue-body" },
               h("div", { class: "serif continue-title" }, recent.title),
               recent.author && h("div", { class: "muted" }, recent.author),
