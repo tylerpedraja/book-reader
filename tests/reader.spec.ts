@@ -544,11 +544,13 @@ test("read aloud: plays paragraph by paragraph, follows along, and keeps the aud
     HTMLMediaElement.prototype.pause = function (this: T) { clearTimeout(this._t); };
   });
   const asked: string[] = [];
+  let requests = 0;
   page.on("request", (r) => {
     if (!r.url().includes("/v1beta/interactions")) return;
-    const content = JSON.parse(r.postData() ?? "{}").input[0].content;
-    // steady reading: one stretch per passage, read calmly
-    asked.push(content.length === 1 && content[0].annotations[0].style === "calm, even audiobook narration" ? content[0].text : "NOT STEADY");
+    requests++;
+    const content = JSON.parse(r.postData() ?? "{}").input[0].content as { text: string; annotations: { style: string }[] }[];
+    // steady reading: one stretch per paragraph, read calmly; several paragraphs to a request
+    for (const c of content) asked.push(c.annotations[0].style === "calm, even audiobook narration" ? c.text : "NOT STEADY");
   });
   await page.goto("/#/settings");
   await page.locator("#key").fill("AIza-test-key-000000000000000000");
@@ -581,6 +583,8 @@ test("read aloud: plays paragraph by paragraph, follows along, and keeps the aud
   await page.waitForTimeout(500);
   expect(asked.length).toBeGreaterThan(0);
   expect(asked).not.toContain("NOT STEADY");
+  // Google allows only so many requests: several paragraphs go in each one
+  expect(requests).toBeLessThan(asked.length / 2);
   expect(new Set(asked).size).toBe(asked.length);
   expect(asked.slice(before)).not.toContain("The Keeper");
   // the page turns by itself when the voice reaches the next one
@@ -641,8 +645,9 @@ test("expressive reading: Claude marks tone changes, Gemini performs them, with 
   await page.getByRole("button", { name: "Stop reading aloud" }).click();
 
   // a character's lines carry their voice profile; the narration around them goes back to the narrator
-  const line = sent.find((s) => s.content.some((c) => c.text.startsWith("“A daughter,”")))!;
-  expect(line.content.map((c) => c.annotations[0].style)).toEqual([
+  const all = sent.flatMap((s) => s.content.map((c) => ({ text: c.text, style: c.annotations[0].style })));
+  const at = (start: string) => all.findIndex((c) => c.text.startsWith(start));
+  expect(all.slice(at("“A daughter,”"), at("“A daughter,”") + 2).map((c) => c.style)).toEqual([
     "as Maren Holt (woman in her forties, low weathered voice, dry and unhurried): dry, quiet, gently",
     "calm, even narration",
   ]);
@@ -650,12 +655,14 @@ test("expressive reading: Claude marks tone changes, Gemini performs them, with 
   const later = directions.slice(1);
   if (later.length) expect(later.every((d) => d.includes("Maren Holt: woman in her forties"))).toBe(true);
 
-  // one request per passage, cut where the tone changes, each stretch with its direction and strength
-  const maren = sent.find((s) => s.content[0].text.startsWith("Maren Holt"))!;
-  expect(maren.model).toBe("gemini-3.8-flash-lite-tts");
-  expect(maren.content.map((c) => c.annotations[0].style)).toEqual(["calm, even narration", "hushed, tense, strongly"]);
-  expect(maren.content[0].text).toMatch(/^Maren Holt.*arrived\.$/);
-  expect(maren.content[1].text).toMatch(/^It came on the supply boat/);
+  // passages cut where the tone changes, each stretch with its direction and strength
+  expect(sent[0].model).toBe("gemini-3.8-flash-lite-tts");
+  const m = at("Maren Holt");
+  expect(all.slice(m, m + 2).map((c) => c.style)).toEqual(["calm, even narration", "hushed, tense, strongly"]);
+  expect(all[m].text).toMatch(/^Maren Holt.*arrived\.$/);
+  expect(all[m + 1].text).toMatch(/^It came on the supply boat/);
+  // several paragraphs to a request
+  expect(sent.length).toBeLessThan(4);
   // quiet after the heading and between paragraphs: more plays than clips
   const plays = await page.evaluate(() => (window as unknown as { plays: number }).plays);
   expect(plays).toBeGreaterThan(3);
@@ -722,6 +729,53 @@ test("streamed replies survive being cut anywhere, even between \r and \n", asyn
     return [...new Set(out)];
   });
   expect(texts).toEqual(['{"name":"Maren Holt","voice":"woman in her forties"}']);
+});
+
+test("one recording of several paragraphs is cut back at the pauses between them", async ({ page }) => {
+  await page.goto("/");
+  const r = await page.evaluate(async () => {
+    const { splitWav, wavSeconds } = await import("/src/tts.ts");
+    // three "paragraphs": 1.0 s, 0.5 s and 1.5 s of tone, with short pauses inside and 0.5 s between
+    const rate = 8000;
+    const parts: number[][] = [[1.0], [0.25, 0.25], [1.5]];
+    const pcm: number[] = [];
+    const sound = (s: number) => { for (let i = 0; i < rate * s; i++) pcm.push(Math.round(3000 * Math.sin(i / 3))); };
+    const quiet = (s: number) => { for (let i = 0; i < rate * s; i++) pcm.push(0); };
+    parts.forEach((p, k) => { if (k) quiet(0.5); p.forEach((s, j) => { if (j) quiet(0.15); sound(s); }); });
+    const b = new ArrayBuffer(44 + pcm.length * 2), v = new DataView(b);
+    const str = (o: number, t: string) => { for (let i = 0; i < t.length; i++) v.setUint8(o + i, t.charCodeAt(i)); };
+    str(0, "RIFF"); v.setUint32(4, 36 + pcm.length * 2, true); str(8, "WAVE"); str(12, "fmt "); v.setUint32(16, 16, true);
+    v.setUint16(20, 1, true); v.setUint16(22, 1, true); v.setUint32(24, rate, true); v.setUint32(28, rate * 2, true);
+    v.setUint16(32, 2, true); v.setUint16(34, 16, true); str(36, "data"); v.setUint32(40, pcm.length * 2, true);
+    pcm.forEach((x, i) => v.setInt16(44 + i * 2, x, true));
+    // text lengths roughly (not exactly) in proportion to the audio
+    return splitWav(b, [90, 70, 140])!.map((x) => Math.round(wavSeconds(x) * 100) / 100);
+  });
+  // each cut lands in the middle of the 0.5 s pause
+  expect(r).toEqual([1.25, 1.15, 1.75]);
+});
+
+test("Google says slow down: wait and try again", async ({ page }) => {
+  await page.goto("/");
+  const r = await page.evaluate(async () => {
+    const { saveSettings } = await import("/src/db.ts");
+    const { post, setRetryWait } = await import("/src/gemini.ts");
+    await saveSettings({ geminiKey: "AIza-test" });
+    setRetryWait(10);
+    let calls = 0;
+    const busy = () => new Response(JSON.stringify({ error: { code: 429, message: "Resource exhausted", details: [{ retryDelay: "0.02s" }] } }), { status: 429 });
+    window.fetch = async () => (++calls < 3 ? busy() : new Response("{}", { status: 200 }));
+    await post({});
+    const ok = calls;
+    // a used-up daily allowance says so at once
+    calls = 0;
+    window.fetch = async () => { calls++; return new Response(JSON.stringify({ error: { code: 429, message: "Quota exceeded", details: [{ violations: [{ quotaId: "GenerateRequestsPerDayPerProjectPerModel" }] }] } }), { status: 429 }); };
+    const msg = await post({}).then(() => "", (e: Error) => e.message);
+    return { ok, daily: calls, msg };
+  });
+  expect(r.ok).toBe(3);
+  expect(r.daily).toBe(1);
+  expect(r.msg).toMatch(/daily limit/);
 });
 
 test("characters keep one voice: names match the cast, narrators don't get one", async ({ page }) => {

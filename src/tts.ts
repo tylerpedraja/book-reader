@@ -62,33 +62,150 @@ export interface Speech { text: string; sentences?: string[]; styles?: string[] 
 /** The Gemini voice name ("Charon"), also from older settings ("en-US-Chirp3-HD-Charon"). */
 export const geminiVoice = (voice: string) => voice.split("-").pop() || "Charon";
 
-/** The clip from the phone if it's been made before, otherwise from Google (and kept). */
-export async function clip(book: BookRec, speech: Speech, beforeSpend?: (usd: number) => Promise<boolean>): Promise<Clip> {
+/** How a passage is read with the current settings: its stretches, their directions, and where it's kept. */
+async function plan(book: BookRec, speech: Speech) {
   const s = await getSettings();
   const directed = s.ttsEngine === "gemini" && !!speech.styles?.length;
   const sentences = directed ? speech.sentences! : [speech.text];
   const styles = directed ? speech.styles! : [STEADY];
   const voice = `${s.ttsGeminiModel}/${geminiVoice(s.ttsVoice)}`;
-  const key = clipKey(book.id, voice, `${speech.text}\u0000${styles.join("|")}`);
+  return { s, sentences, styles, voice, key: clipKey(book.id, voice, `${speech.text}\u0000${styles.join("|")}`) };
+}
+
+/** The clip if it's already on the phone. */
+export async function savedClip(book: BookRec, speech: Speech): Promise<Clip | undefined> {
+  const saved = await (await db()).get("audio", (await plan(book, speech)).key);
+  return saved && { bytes: saved.bytes, type: saved.type, cached: true };
+}
+
+/** The clip from the phone if it's been made before, otherwise from Google (and kept). */
+export async function clip(book: BookRec, speech: Speech, beforeSpend?: (usd: number) => Promise<boolean>): Promise<Clip> {
+  return (await clips(book, [speech], beforeSpend))[0];
+}
+
+/**
+ * Several passages in one request to Google (it allows only so many a minute and a day), then cut
+ * back into one clip per passage at the pauses between them. Passages already on the phone aren't
+ * asked for again.
+ */
+export async function clips(book: BookRec, speeches: Speech[], beforeSpend?: (usd: number) => Promise<boolean>): Promise<Clip[]> {
+  const plans = await Promise.all(speeches.map((sp) => plan(book, sp)));
   const d = await db();
-  const saved = await d.get("audio", key);
-  if (saved) return { bytes: saved.bytes, type: saved.type, cached: true };
+  const out: (Clip | undefined)[] = await Promise.all(plans.map(async (p) => {
+    const saved = await d.get("audio", p.key);
+    return saved && { bytes: saved.bytes, type: saved.type, cached: true };
+  }));
+  // the same words twice (books repeat lines) are asked for once
+  const todo = speeches.map((_, i) => i).filter((i) => !out[i] && plans.findIndex((p) => p.key === plans[i].key) === i);
+  if (!todo.length) return out as Clip[];
+  const { s, voice } = plans[0];
   if (!s.geminiKey) throw new NoKeyError();
 
-  const estimate = geminiCost(s.ttsGeminiModel, speech.text.length, speech.text.length / 15);
-  if (beforeSpend && !(await beforeSpend(estimate))) throw new StoppedError();
+  const chars = todo.reduce((a, i) => a + speeches[i].text.length, 0);
+  if (beforeSpend && !(await beforeSpend(geminiCost(s.ttsGeminiModel, chars, chars / 15)))) throw new StoppedError();
+  const sentences = todo.flatMap((i) => plans[i].sentences);
+  const styles = todo.flatMap((i) => plans[i].styles);
   const bytes = await synthesizeGemini(sentences, styles, geminiVoice(s.ttsVoice), s.ttsGeminiModel);
-  const inputTokens = Math.ceil((speech.text.length + styles.join(" ").length) / 4);
+  const parts = todo.length === 1 ? [bytes] : splitWav(bytes, todo.map((i) => speeches[i].text.length));
+  if (!parts) throw new GeminiError(200, "the audio couldn't be divided into paragraphs");
+
+  const inputTokens = Math.ceil((chars + styles.join(" ").length) / 4);
   const outputTokens = Math.ceil(wavSeconds(bytes) * AUDIO_TOKENS_PER_SECOND);
   const usd = geminiCostTokens(s.ttsGeminiModel, inputTokens, outputTokens);
-  const type = audioType(bytes);
-  await d.put("audio", { key, bookId: book.id, bytes, type, chars: speech.text.length, ts: Date.now() });
+  for (const [n, i] of todo.entries()) {
+    const b = parts[n], type = audioType(b);
+    await d.put("audio", { key: plans[i].key, bookId: book.id, bytes: b, type, chars: speeches[i].text.length, ts: Date.now() });
+    out[i] = { bytes: b, type, cached: false };
+  }
+  plans.forEach((p, i) => { out[i] ??= out[plans.findIndex((q) => q.key === p.key)]; });
   await recordSpend({
     ts: Date.now(), bookId: book.id, bookTitle: book.title, kind: "audio", model: voice,
     inputTokens, outputTokens, cacheReadTokens: 0, cacheWriteTokens: 0, usd, estimatedPrice: true,
   });
   void trimSavedAudio();
-  return { bytes, type, cached: false };
+  return out as Clip[];
+}
+
+/* ---------- cutting one recording into paragraphs ---------- */
+
+interface Wav { rate: number; channels: number; bits: number; data: number; length: number }
+
+function readWav(bytes: ArrayBuffer): Wav | undefined {
+  if (audioType(bytes) !== "audio/wav") return undefined;
+  const v = new DataView(bytes);
+  let rate = 0, channels = 0, bits = 0;
+  for (let p = 12; p + 8 <= bytes.byteLength;) {
+    const id = String.fromCharCode(v.getUint8(p), v.getUint8(p + 1), v.getUint8(p + 2), v.getUint8(p + 3));
+    const size = v.getUint32(p + 4, true);
+    if (id === "fmt ") { channels = v.getUint16(p + 10, true); rate = v.getUint32(p + 12, true); bits = v.getUint16(p + 22, true); }
+    if (id === "data") return bits === 16 && rate ? { rate, channels, bits, data: p + 8, length: Math.min(size, bytes.byteLength - p - 8) } : undefined;
+    p += 8 + size + (size % 2);
+  }
+  return undefined;
+}
+
+function makeWav(w: Wav, pcm: Uint8Array): ArrayBuffer {
+  const b = new ArrayBuffer(44 + pcm.byteLength);
+  const v = new DataView(b);
+  const str = (o: number, t: string) => { for (let i = 0; i < t.length; i++) v.setUint8(o + i, t.charCodeAt(i)); };
+  str(0, "RIFF"); v.setUint32(4, 36 + pcm.byteLength, true); str(8, "WAVE"); str(12, "fmt ");
+  v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, w.channels, true); v.setUint32(24, w.rate, true);
+  v.setUint32(28, w.rate * w.channels * 2, true); v.setUint16(32, w.channels * 2, true); v.setUint16(34, 16, true);
+  str(36, "data"); v.setUint32(40, pcm.byteLength, true);
+  new Uint8Array(b, 44).set(pcm);
+  return b;
+}
+
+/**
+ * Cut a recording of several passages into one piece per passage. Each cut goes in the longest
+ * pause near where it should fall, judging by how much text comes before it.
+ */
+export function splitWav(bytes: ArrayBuffer, lengths: number[]): ArrayBuffer[] | undefined {
+  const w = readWav(bytes);
+  if (!w) return undefined;
+  const frameSamples = Math.round(w.rate / 100); // 10 ms
+  const step = frameSamples * w.channels * 2;
+  const frames = Math.floor(w.length / step);
+  const v = new DataView(bytes, w.data, frames * step);
+  // loudness of each 10 ms
+  const level = new Float32Array(frames);
+  let peak = 0;
+  for (let f = 0; f < frames; f++) {
+    let sum = 0;
+    for (let i = 0; i < frameSamples * w.channels; i++) { const x = v.getInt16((f * frameSamples * w.channels + i) * 2, true); sum += x * x; }
+    level[f] = Math.sqrt(sum / (frameSamples * w.channels));
+    peak = Math.max(peak, level[f]);
+  }
+  const quiet = Math.max(peak * 0.04, 60);
+  // runs of quiet at least 120 ms long: [start, end) in frames
+  const gaps: [number, number][] = [];
+  for (let f = 0; f < frames;) {
+    if (level[f] >= quiet) { f++; continue; }
+    const a = f;
+    while (f < frames && level[f] < quiet) f++;
+    if (f - a >= 12 && a > 0 && f < frames) gaps.push([a, f]);
+  }
+  const total = lengths.reduce((a, b) => a + b, 0);
+  const cuts: number[] = [];
+  let before = 0, from = 0;
+  for (let k = 0; k < lengths.length - 1; k++) {
+    before += lengths[k];
+    const expect = (before / total) * frames;
+    const reach = Math.max(300, frames * 0.12); // look within 3 s, or 12% of the whole
+    let best: number | undefined, bestScore = -Infinity;
+    for (const [a, b] of gaps) {
+      const mid = (a + b) / 2;
+      if (mid <= from || Math.abs(mid - expect) > reach) continue;
+      const score = (b - a) - Math.abs(mid - expect) * 0.05; // long pauses win; nearness breaks ties
+      if (score > bestScore) { bestScore = score; best = Math.round(mid); }
+    }
+    const at = best ?? Math.round(Math.max(expect, from + 1));
+    cuts.push(at);
+    from = at;
+  }
+  const pcm = new Uint8Array(bytes, w.data, frames * step);
+  const edges = [0, ...cuts, frames];
+  return lengths.map((_, k) => makeWav(w, pcm.slice(edges[k] * step, edges[k + 1] * step)));
 }
 
 /* ---------- expressive reading: Gemini text-to-speech ---------- */

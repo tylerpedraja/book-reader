@@ -2,7 +2,7 @@
 // made ahead, and plays it through one <audio> element (so it keeps going with the screen locked).
 import type { Book } from "epubjs";
 import { getSettings, type BookRec } from "./db";
-import { BLOCK, blockElements, blockText, clip, silence, splitForSpeech, StoppedError, type Clip } from "./tts";
+import { BLOCK, blockElements, blockText, clips, savedClip, silence, splitForSpeech, StoppedError, type Clip, type Speech } from "./tts";
 import type { Director } from "./director";
 
 export interface Chunk {
@@ -101,17 +101,39 @@ export function createNarrator(o: NarratorOpts) {
     return null;
   }
 
+  // Google allows only so many voice requests a minute and a day, so each request covers a few
+  // minutes of reading (the first one less, so the voice starts quickly) and is cut back into
+  // paragraphs afterwards; the paragraphs after this one then come straight from the phone.
+  const FIRST_GROUP_CHARS = 600;
+  const GROUP_CHARS = 4000;
+  let firstGroup = true;
+
+  async function speechOf(c: Chunk, list: Chunk[]): Promise<Speech> {
+    if ((await getSettings()).ttsEngine !== "gemini") return { text: c.text };
+    const d = await o.director.get(c.section, list.map((x) => x.text), c.i);
+    return { text: c.text, sentences: d.sentences, styles: d.styles };
+  }
+
   function fetchClip(c: Chunk, g: number): Promise<Clip> {
     const p = fetching.catch(() => undefined).then(async () => {
       if (g !== gen) throw new StoppedError();
-      const s = await getSettings();
-      if (s.ttsEngine === "gemini") {
-        const texts = (await chunksOf(c.section)).map((x) => x.text);
-        const d = await o.director.get(c.section, texts, c.i);
+      const list = await chunksOf(c.section);
+      const first = await speechOf(c, list);
+      if (g !== gen) throw new StoppedError();
+      const saved = await savedClip(o.bookRec, first);
+      if (saved) return saved;
+      const group = [first];
+      const budget = firstGroup ? FIRST_GROUP_CHARS : GROUP_CHARS;
+      firstGroup = false;
+      let chars = c.text.length;
+      for (let j = c.i + 1; j < list.length && chars + list[j].text.length <= budget; j++) {
+        const sp = await speechOf(list[j], list);
         if (g !== gen) throw new StoppedError();
-        return clip(o.bookRec, { text: c.text, sentences: d.sentences, styles: d.styles }, o.beforeSpend);
+        if (await savedClip(o.bookRec, sp)) break;
+        group.push(sp);
+        chars += sp.text.length;
       }
-      return clip(o.bookRec, { text: c.text }, o.beforeSpend);
+      return (await clips(o.bookRec, group, o.beforeSpend))[0];
     });
     fetching = p;
     return p;
@@ -197,6 +219,7 @@ export function createNarrator(o: NarratorOpts) {
   /** Start reading at a paragraph (and keep going to the end of the book). */
   async function start(section: number, block: number) {
     const g = ++gen;
+    firstGroup = true;
     audio.pause();
     queue = [];
     lastQueued = undefined;

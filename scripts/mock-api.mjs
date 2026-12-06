@@ -81,14 +81,20 @@ async function text(res, p) {
 }
 
 // A quiet tone, 2.5 ms per character (0.3–1.2 s), as WAV.
-function tone(text) {
-  const rate = 8000, secs = Math.min(1.2, Math.max(0.3, text.length * 0.0025));
-  const n = Math.floor(rate * secs);
+function tone(texts) {
+  // one beep per stretch (2.5 ms a character, 0.3–1.2 s), with 0.4 s of quiet between, like a voice pausing
+  const rate = 8000, gap = Math.floor(rate * 0.4);
+  const lens = texts.map((t) => Math.floor(rate * Math.min(1.2, Math.max(0.3, t.length * 0.0025))));
+  const n = lens.reduce((a, b) => a + b, 0) + gap * (lens.length - 1);
   const buf = Buffer.alloc(44 + n * 2);
   buf.write("RIFF", 0); buf.writeUInt32LE(36 + n * 2, 4); buf.write("WAVE", 8); buf.write("fmt ", 12);
   buf.writeUInt32LE(16, 16); buf.writeUInt16LE(1, 20); buf.writeUInt16LE(1, 22); buf.writeUInt32LE(rate, 24);
   buf.writeUInt32LE(rate * 2, 28); buf.writeUInt16LE(2, 32); buf.writeUInt16LE(16, 34); buf.write("data", 36); buf.writeUInt32LE(n * 2, 40);
-  for (let i = 0; i < n; i++) buf.writeInt16LE(Math.round(800 * Math.sin((2 * Math.PI * 440 * i) / rate)), 44 + i * 2);
+  let at = 0;
+  lens.forEach((len, k) => {
+    for (let i = 0; i < len; i++) buf.writeInt16LE(Math.round(800 * Math.sin((2 * Math.PI * 440 * i) / rate)), 44 + (at + i) * 2);
+    at += len + gap;
+  });
   return buf.toString("base64");
 }
 
@@ -100,7 +106,6 @@ function speech(res, p) {
     res.writeHead(400, { ...cors, "content-type": "application/json" });
     return res.end(JSON.stringify({ error: { code: 400, message: "bad request: every sentence needs text and a style" } }));
   }
-  const text = content.map((c) => c.text).join(" ");
   res.writeHead(200, { ...cors, "content-type": "application/json" });
-  res.end(JSON.stringify({ steps: [{ type: "model_output", content: [{ type: "audio", data: tone(text) }] }] }));
+  res.end(JSON.stringify({ steps: [{ type: "model_output", content: [{ type: "audio", data: tone(content.map((c) => c.text)) }] }] }));
 }

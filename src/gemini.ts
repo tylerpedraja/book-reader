@@ -18,6 +18,8 @@ export class GeminiError extends Error {
 function geminiMessage(status: number, detail: string) {
   if (/API key not valid|API_KEY_INVALID/i.test(detail)) return "Google didn't accept the Gemini API key. Check it in Settings.";
   if (/has not been used|is disabled|SERVICE_DISABLED/i.test(detail)) return "Turn on the Gemini API (Generative Language API) for this key's Google Cloud project, then try again.";
+  if (detail.startsWith("PER_DAY"))
+    return "Google's daily limit for this voice is used up (your account's tier allows only so many requests a day). It resets at midnight Pacific time; meanwhile try the Flash voice model in Settings.";
   if (/billing|quota|RESOURCE_EXHAUSTED/i.test(detail) || status === 429)
     return /billing/i.test(detail) ? "Google needs billing turned on for this key's project." : "Google says too many requests or the quota is used up. Try again in a minute, or check billing.";
   if (status === 0) return "Couldn't reach Google. Check your connection.";
@@ -37,23 +39,40 @@ export interface GenResult { text: string; model: string; usage: Usage; status: 
 export async function post(body: object): Promise<Response> {
   const s = await getSettings();
   if (!s.geminiKey) throw new NoKeyError();
-  let r: Response;
-  try {
-    r = await fetch(`${GEMINI_BASE}/v1beta/interactions`, {
-      method: "POST",
-      headers: { "content-type": "application/json", "x-goog-api-key": s.geminiKey },
-      body: JSON.stringify(body),
-    });
-  } catch {
-    throw new GeminiError(0);
+  // Google limits how many requests an account makes a minute: when it says "slow down", wait as
+  // long as it asks (or a little longer each time) and try again, rather than failing.
+  for (let attempt = 0; ; attempt++) {
+    let r: Response;
+    try {
+      r = await fetch(`${GEMINI_BASE}/v1beta/interactions`, {
+        method: "POST",
+        headers: { "content-type": "application/json", "x-goog-api-key": s.geminiKey },
+        body: JSON.stringify(body),
+      });
+    } catch {
+      throw new GeminiError(0);
+    }
+    if (r.ok) return r;
+    let detail = "", wait = 0, perDay = false;
+    try {
+      const e = (await r.json()).error as { message?: string; details?: { retryDelay?: string; violations?: { quotaId?: string }[] }[] } | undefined;
+      detail = e?.message ?? "";
+      for (const d of e?.details ?? []) {
+        if (d.retryDelay) wait = parseFloat(d.retryDelay) * 1000 || 0;
+        if (d.violations?.some((v) => /PerDay/i.test(v.quotaId ?? ""))) perDay = true;
+      }
+    } catch { /* not JSON */ }
+    if (r.status === 429 && (perDay || /per day/i.test(detail))) throw new GeminiError(429, "PER_DAY " + detail);
+    const retryable = r.status === 429 || r.status === 500 || r.status === 503;
+    if (!retryable || attempt >= RETRIES) throw new GeminiError(r.status, detail);
+    await new Promise((ok) => setTimeout(ok, Math.min(60_000, Math.max(wait, RETRY_MS * 2 ** attempt))));
   }
-  if (!r.ok) {
-    let detail = "";
-    try { detail = (await r.json()).error?.message ?? ""; } catch { /* not JSON */ }
-    throw new GeminiError(r.status, detail);
-  }
-  return r;
 }
+
+const RETRIES = 5;
+let RETRY_MS = 2000;
+/** For tests: how long the first wait is. */
+export function setRetryWait(ms: number) { RETRY_MS = ms; }
 
 type RawUsage = { total_input_tokens?: number; total_cached_tokens?: number; total_output_tokens?: number; total_thought_tokens?: number };
 const usageOf = (u: RawUsage | undefined): Usage => ({
