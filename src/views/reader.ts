@@ -445,6 +445,7 @@ export async function readerView(root: HTMLElement, bookId: string) {
     return {
       bar, btn,
       stop: () => narrator.stop(),
+      state: () => narrator.state(),
       userMoved() {
         if (ourMove || narrator.state() === "idle") return;
         following = false;
@@ -740,7 +741,32 @@ export async function readerView(root: HTMLElement, bookId: string) {
   const ro = new ResizeObserver(() => (rendition as unknown as { resize(): void }).resize());
   ro.observe(stage);
 
+  /* ---------- coming back to the app ---------- */
+  // iPhone may throw away the page's contents while the app sits in the background; coming back
+  // then showed a blank page. Check on return and draw the page again where the reader was.
+  let hiddenAt = 0;
+  async function redraw() {
+    const cfi = bookRec.cfi;
+    try { (rendition as unknown as { clear?(): void }).clear?.(); } catch { /* nothing shown */ }
+    await rendition.display(cfi || undefined).catch((e) => console.warn("redraw failed", e));
+  }
+  function pageIsBlank() {
+    const frame = viewer.querySelector("iframe");
+    const body = frame?.contentDocument?.body;
+    return !frame || !body || !(body.textContent ?? "").trim() || frame.clientWidth === 0;
+  }
+  const onVisibility = () => {
+    if (document.visibilityState === "hidden") { hiddenAt = Date.now(); return; }
+    // blank: draw it again; away a while (and not reading aloud): redraw anyway, it's cheap and safe
+    if (pageIsBlank() || (Date.now() - hiddenAt > 60_000 && listen.state() === "idle")) void redraw();
+  };
+  const onPageShow = (e: PageTransitionEvent) => { if (e.persisted || pageIsBlank()) void redraw(); };
+  document.addEventListener("visibilitychange", onVisibility);
+  window.addEventListener("pageshow", onPageShow);
+
   return () => {
+    document.removeEventListener("visibilitychange", onVisibility);
+    window.removeEventListener("pageshow", onPageShow);
     listen.stop();
     window.removeEventListener("keydown", onKey);
     stopHinge();

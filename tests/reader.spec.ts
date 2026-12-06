@@ -731,6 +731,25 @@ test("streamed replies survive being cut anywhere, even between \r and \n", asyn
   expect(texts).toEqual(['{"name":"Maren Holt","voice":"woman in her forties"}']);
 });
 
+test("coming back to the app after iPhone emptied the page draws it again", async ({ page }) => {
+  const errors = watchErrors(page);
+  await addSample(page);
+  const frame = await openBook(page);
+  await expect(frame.locator("body")).toContainText("Maren", { timeout: 20_000 });
+  const before = await page.locator(".pos-label").getAttribute("data-cfi");
+  // what iOS can leave behind: the page's frame emptied while the app was away
+  const setVisibility = (v: string) => page.evaluate((v) => {
+    Object.defineProperty(document, "visibilityState", { configurable: true, get: () => v });
+    document.dispatchEvent(new Event("visibilitychange"));
+  }, v);
+  await setVisibility("hidden");
+  await page.locator(".viewer iframe").first().evaluate((f: HTMLIFrameElement) => f.contentDocument!.body.replaceChildren());
+  await setVisibility("visible");
+  await expect(page.locator(".viewer iframe").first().contentFrame().locator("body")).toContainText("Maren", { timeout: 10_000 });
+  await expect(page.locator(".pos-label")).toHaveAttribute("data-cfi", before!);
+  expect(errors).toEqual([]);
+});
+
 test("one recording of several paragraphs is cut back at the pauses between them", async ({ page }) => {
   await page.goto("/");
   const r = await page.evaluate(async () => {
