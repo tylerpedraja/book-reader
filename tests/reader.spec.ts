@@ -358,3 +358,28 @@ test("a quick tap after a selection clears it and never selects", async ({ page 
   });
   expect(Number(op)).toBeLessThan(0.5);
 });
+
+test("layout menu switches between one and two pages", async ({ page }, info) => {
+  test.skip(info.project.name !== "duo-open", "needs a wide screen");
+  await addSample(page);
+  await openBook(page);
+  const widest = () => page.locator(".viewer iframe").first().evaluate((f: HTMLIFrameElement) => {
+    const doc = f.contentDocument!;
+    const fl = f.getBoundingClientRect().left;
+    let w = 0;
+    for (const p of Array.from(doc.querySelectorAll("p"))) for (const r of Array.from(p.getClientRects())) {
+      const left = fl + r.left;
+      if (left >= 0 && left < innerWidth) w = Math.max(w, r.width);
+    }
+    return w;
+  });
+  const viewerW = (await page.locator(".viewer").boundingBox())!.width;
+  expect(await widest()).toBeLessThan(viewerW * 0.55); // Auto on a wide screen: two pages
+
+  await page.getByRole("button", { name: "Text size and theme" }).click();
+  await page.getByRole("group", { name: "Page layout" }).getByRole("button", { name: "One" }).click();
+  await expect.poll(widest).toBeGreaterThan(viewerW * 0.6);
+
+  await page.getByRole("group", { name: "Page layout" }).getByRole("button", { name: "Two" }).click();
+  await expect.poll(widest).toBeLessThan(viewerW * 0.55);
+});

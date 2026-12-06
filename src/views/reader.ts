@@ -124,11 +124,15 @@ export async function readerView(root: HTMLElement, bookId: string) {
       viewer.style.left = viewer.style.width = viewer.style.right = "";
     }
     const r = rendition as unknown as { settings: { gap?: number }; manager?: { settings: { gap?: number } }; spread(s: string, min?: number): void; resize(): void };
-    if (r.settings.gap === gap && shell.dataset.hinge === String(!!hinge)) return;
-    shell.dataset.hinge = String(!!hinge);
+    // One page, two pages, or Auto (two when the screen is wide enough, always two in book pose)
+    const layout = settings.pageLayout;
+    const spread = layout === "single" ? "none" : layout === "double" || hinge ? "always" : "auto";
+    const key = `${!!hinge}|${spread}`;
+    if (r.settings.gap === gap && shell.dataset.layoutKey === key) return;
+    shell.dataset.layoutKey = key;
     r.settings.gap = gap;
     if (r.manager) r.manager.settings.gap = gap;
-    r.spread(hinge ? "always" : "auto", 600);
+    r.spread(spread, 600);
     if (r.manager) try { r.resize(); } catch { /* not shown yet */ }
   }
   applyHinge();
@@ -377,6 +381,22 @@ export async function readerView(root: HTMLElement, bookId: string) {
                 rendition.themes.select(t);
               },
             }, "Aa")),
+        ),
+        h("div", { class: "pop-row" },
+          h("span", {}, "Pages"),
+          h("div", { class: "segmented", role: "group", "aria-label": "Page layout" },
+            ([["auto", "Auto"], ["single", "One"], ["double", "Two"]] as const).map(([v, label]) =>
+              h("button", {
+                "aria-pressed": String(settings.pageLayout === v),
+                onclick: async (e: Event) => {
+                  settings.pageLayout = v;
+                  const group = (e.currentTarget as HTMLElement).parentElement!;
+                  group.querySelectorAll("button").forEach((b) => b.setAttribute("aria-pressed", String(b === e.currentTarget)));
+                  applyHinge();
+                  await saveSettings({ pageLayout: v });
+                },
+              }, label)),
+          ),
         ),
         h("div", { class: "pop-row" },
           h("div", {}, h("div", {}, "Book’s own fonts"), h("div", { class: "muted small" }, "Off: every book looks the same")),

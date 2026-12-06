@@ -136,6 +136,7 @@ export interface Settings {
   spoilerSafe: boolean;
   theme: "paper" | "white" | "dark";
   fontSize: number;      // percent
+  pageLayout: "auto" | "single" | "double"; // Auto: two pages when the screen is wide enough
   uniformStyle: boolean; // override each book's fonts, sizes and spacing so all books look alike
   lastBackup?: number;
 }
@@ -150,6 +151,7 @@ export const DEFAULT_SETTINGS: Settings = {
   theme: "paper",
   fontSize: 100,
   uniformStyle: true,
+  pageLayout: "auto",
 };
 
 let cached: Settings | null = null;
