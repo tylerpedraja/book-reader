@@ -176,7 +176,7 @@ a { color: var(--accent); }
   display: flex; background: #1F1B16; border-radius: 12px; padding: 4px; box-shadow: 0 8px 24px var(--shadow);
 }
 :root[data-theme="dark"] .sel-bar { background: #3A3430; }
-.sel-btn { height: 44px; padding: 0 14px; border: none; background: none; color: #fff; display: inline-flex; align-items: center; gap: 6px; font-size: 15px; white-space: nowrap; }
+.sel-btn { height: 44px; padding: 0 11px; flex-shrink: 0; border: none; background: none; color: #fff; display: inline-flex; align-items: center; gap: 6px; font-size: 15px; white-space: nowrap; }
 
 .popover {
   position: absolute; right: 12px; top: calc(var(--safe-top) + 56px); z-index: 30; width: min(340px, calc(100vw - 24px)); max-height: 70vh; overflow: auto;
@@ -331,3 +331,21 @@ a { color: var(--accent); }
 }
 .toast.show { opacity: 1; transform: translate(-50%, 0); }
 @media (prefers-reduced-motion: reduce) { .chat, .scrim, .toast, .switch span { transition: none; } }
+
+/* ---------- peek: a temporary copy of the book at a search result ---------- */
+.peek {
+  position: absolute; inset: 0; z-index: 60; display: flex; flex-direction: column; background: var(--bg);
+  border: 3px solid var(--accent); border-radius: 14px; overflow: hidden;
+  padding-top: var(--safe-top); padding-bottom: var(--safe-bottom);
+  animation: peek-in 0.22s ease-out;
+}
+@keyframes peek-in { from { opacity: 0; transform: scale(0.97); } }
+.peek-bar { display: flex; align-items: center; gap: 8px; padding: 6px 6px 6px 12px; background: var(--accent-soft); color: var(--accent-soft-ink); }
+.peek-title { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.peek-badge { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.04em; }
+.peek-where { font-size: 14px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.peek .btn.small { min-height: 36px; padding: 0 12px; font-size: 14px; white-space: nowrap; }
+.peek-stage { flex: 1; min-height: 0; position: relative; }
+.peek-viewer { position: absolute; inset: 12px 30px 8px; }
+.peek .turn-edge { border: none; background: none; padding: 0; }
+@media (prefers-reduced-motion: reduce) { .peek { animation: none; } }

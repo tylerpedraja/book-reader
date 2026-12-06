@@ -61,6 +61,7 @@ export async function createChat(opts: {
         h("button", { type: "button", class: "icon-btn small-btn", "aria-label": "Remove quote", onclick: () => setQuote() }, icon("close", 16)),
       );
     }
+    paintQuick();
   }
 
   function bubble(rec: ChatRec) {
@@ -84,7 +85,7 @@ export async function createChat(opts: {
     list.replaceChildren(
       ...(history.length
         ? history.map(bubble)
-        : [h("p", { class: "muted small chat-empty" }, "Ask about anything you've read: a word, a character, why something happened. Select text on the page to ask about a passage.")]),
+        : [h("p", { class: "muted small chat-empty" }, "")]),
     );
     list.scrollTop = list.scrollHeight;
   }
@@ -191,11 +192,22 @@ export async function createChat(opts: {
   );
 
   const curOrder = () => currentChapter(chapters, opts.getPos())?.order ?? 1;
-  const quick = h("div", { class: "quick" },
-    h("button", { type: "button", class: "pill", onclick: () => send("Catch me up: recap the story so far, focusing most on the last few chapters and where I am now.", undefined, { needSummaries: true }) }, "Catch me up"),
-    h("button", { type: "button", class: "pill", onclick: () => send(`Summarize chapter ${curOrder()} so far.`, undefined, { wholeChapter: true }) }, "Summarize this chapter"),
-    h("button", { type: "button", class: "pill", onclick: () => send("Who's who: list the main characters I've met so far, one line each, saying who they are and how they relate to the others.", undefined, { needSummaries: true }) }, "Who’s who"),
-  );
+  // Quick prompts follow what's selected: one word, a passage, or nothing.
+  const quick = h("div", { class: "quick" });
+  function paintQuick() {
+    const pill = (label: string, onclick: () => void) => h("button", { type: "button", class: "pill", onclick }, label);
+    const words = quote?.split(/\s+/).filter(Boolean) ?? [];
+    const first = words.length === 1 ? words[0].replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, "") : "";
+    quick.replaceChildren(
+      ...(first
+        ? [pill(`Tell me about “${first}”`, () => send(`Tell me about “${first}”: what it means here and its role in the story so far.`, quote))]
+        : quote
+          ? [pill("Summarize this passage", () => send("Summarize this passage in plain words.", quote))]
+          : []),
+      pill("Summarize this chapter", () => send(`Summarize chapter ${curOrder()} so far.`, undefined, { wholeChapter: true })),
+    );
+  }
+  paintQuick();
 
   const handle = h("button", { type: "button", class: "chat-handle", "aria-label": "Close chat" }, h("span"));
   const el = h("aside", { class: "chat", "aria-label": "Ask about the book", "aria-hidden": "true" },

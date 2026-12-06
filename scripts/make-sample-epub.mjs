@@ -30,7 +30,7 @@ const xhtml = (title, paras) => `<?xml version="1.0" encoding="utf-8"?>
 <html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops"><head><title>${esc(title)}</title></head>
 <body><h1>${esc(title)}</h1>${[...paras, ...paras.map((p) => p)].map((p) => `<p>${esc(p)}</p>`).join("\n")}</body></html>`;
 
-async function build(title, file, extra = "") {
+async function build(title, file, extras = {}) {
 const zip = new JSZip();
 zip.file("mimetype", "application/epub+zip", { compression: "STORE" });
 zip.file("META-INF/container.xml", `<?xml version="1.0"?>
@@ -42,23 +42,28 @@ zip.file("OEBPS/content.opf", `<?xml version="1.0" encoding="utf-8"?>
 <dc:identifier id="uid">urn:uuid:4b1d5a0e-0000-4000-8000-lighthouse01</dc:identifier>
 <dc:title>${title}</dc:title><dc:creator>Test Author</dc:creator><dc:language>en</dc:language>
 <meta property="dcterms:modified">2026-12-06T00:00:00Z</meta></metadata>
-<manifest><item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>
+<manifest><item id="map" href="map.svg" media-type="image/svg+xml"/><item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>
 ${chapters.map((_, i) => `<item id="c${i + 1}" href="ch${i + 1}.xhtml" media-type="application/xhtml+xml"/>`).join("\n")}</manifest>
 <spine>${chapters.map((_, i) => `<itemref idref="c${i + 1}"/>`).join("")}</spine></package>`);
 zip.file("OEBPS/nav.xhtml", `<?xml version="1.0" encoding="utf-8"?>
 <!DOCTYPE html><html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops"><head><title>Contents</title></head>
 <body><nav epub:type="toc"><ol>${chapters.map(([t], i) => `<li><a href="ch${i + 1}.xhtml">${esc(t)}</a></li>`).join("")}</ol></nav></body></html>`);
-chapters.forEach(([t, p], i) => zip.file(`OEBPS/ch${i + 1}.xhtml`, xhtml(t, p).replace("</body>", (i === 0 ? extra : "") + "</body>")));
+// A picture far bigger than a page, to check pictures are fitted to the page
+zip.file("OEBPS/map.svg", `<svg xmlns="http://www.w3.org/2000/svg" width="1400" height="2400" viewBox="0 0 1400 2400"><rect width="1400" height="2400" fill="#cfe0f1"/><circle cx="700" cy="1200" r="500" fill="#2f5d8a"/></svg>`);
+chapters.forEach(([t, p], i) => zip.file(`OEBPS/ch${i + 1}.xhtml`, xhtml(t, p).replace("</body>", (extras[i] ?? "") + "</body>")));
 
 fs.mkdirSync("samples", { recursive: true });
 fs.writeFileSync(file, await zip.generateAsync({ type: "nodebuffer", mimeType: "application/epub+zip" }));
 console.log(`wrote ${file}`);
 }
 
-await build("The Light at Gull Point", "samples/lighthouse.epub");
+await build("The Light at Gull Point", "samples/lighthouse.epub", {
+  0: `<p><a id="to-debt" href="ch3.xhtml">Skip ahead to The Debt</a> · <a id="ext" href="https://www.gutenberg.org/">Project Gutenberg</a></p>`,
+  2: `<p><img id="map" src="map.svg" alt="Map of Gull Point"/></p>`,
+});
 // Same story with page scripts that try to reach the app; tests check none of them run.
-await build("Hostile Test Book", "samples/hostile.epub", `
+await build("Hostile Test Book", "samples/hostile.epub", { 0: `
 <script>parent.HACKED = "script"</script>
 <img src="missing.png" onerror="parent.HACKED = 'onerror'" alt=""/>
 <svg xmlns="http://www.w3.org/2000/svg" onload="parent.HACKED = 'svg'"><script>parent.HACKED = "svg script"</script></svg>
-<p><a id="jslink" href="javascript:parent.HACKED = 'link'">link</a></p>`);
+<p><a id="jslink" href="javascript:parent.HACKED = 'link'">link</a></p>` });

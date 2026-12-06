@@ -1,0 +1,173 @@
+/**
+ * Our own text selection for touch screens. iPhone Safari always shows its Copy / Look Up /
+ * Translate menu over a native selection and pages can't turn it off, so on touch the book
+ * text isn't natively selectable: press and hold a word, drag to extend, let go.
+ * The selection is drawn as tinted boxes over the words.
+ */
+
+const WORD = /[\p{L}\p{N}'’\-]/u;
+const HOLD_MS = 450;
+const SLOP = 10; // px a finger may wander before the hold becomes a swipe
+
+
+function wordAt(doc: Document, x: number, y: number): Range | null {
+  // WebKit finds no text under the finger while text is unselectable, so lift that for a moment
+  const html = doc.documentElement;
+  html.classList.add("measuring");
+  const caret = (doc as Document & { caretRangeFromPoint?(x: number, y: number): Range | null }).caretRangeFromPoint?.(x, y);
+  html.classList.remove("measuring");
+  const node = caret?.startContainer;
+  if (!caret || !node || node.nodeType !== Node.TEXT_NODE) return null;
+  const text = (node as Text).data;
+  let i = caret.startOffset, j = caret.startOffset;
+  while (i > 0 && WORD.test(text[i - 1])) i--;
+  while (j < text.length && WORD.test(text[j])) j++;
+  if (i === j) return null;
+  const r = doc.createRange();
+  r.setStart(node, i);
+  r.setEnd(node, j);
+  return r;
+}
+
+/** The part of a range that's on screen (a long selection may start on an earlier page). */
+function visibleRect(r: Range): DOMRect | undefined {
+  const win = r.startContainer.ownerDocument!.defaultView!;
+  const rects = Array.from(r.getClientRects()).filter((b) => b.width > 0 && b.right > 0 && b.left < win.innerWidth * 4);
+  if (!rects.length) return undefined;
+  const top = Math.min(...rects.map((b) => b.top)), bottom = Math.max(...rects.map((b) => b.bottom));
+  const left = Math.min(...rects.map((b) => b.left)), right = Math.max(...rects.map((b) => b.right));
+  return new DOMRect(left, top, right - left, bottom - top);
+}
+
+export function installTouchSelect(doc: Document, opts: {
+  onSelect: (text: string, clear: () => void, rect?: DOMRect) => void;
+  onClear: () => void;
+  /** Selecting across pages: hold the finger at a page edge to turn the page. */
+  edge?: { at(clientX: number): -1 | 0 | 1; turn(dir: -1 | 1): boolean };
+}) {
+  const win = doc.defaultView!;
+  const style = doc.createElement("style");
+  style.textContent = `
+    @media (pointer: coarse) {
+      html, body { -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; touch-action: none; }
+    }
+    html.measuring, html.measuring body { -webkit-user-select: text !important; user-select: text !important; }
+    .reader-sel-layer { position: fixed; inset: 0; pointer-events: none; z-index: 2147483647; }
+    .reader-sel-layer > div { position: fixed; background: rgba(47, 93, 138, 0.28); border-radius: 2px; }`;
+  (doc.head ?? doc.documentElement).appendChild(style);
+
+  let timer = 0, x0 = 0, y0 = 0;
+  let anchor: Range | null = null;
+  let range: Range | null = null;
+  let selecting = false;
+  let shown = false;
+  let justSelected = 0;
+  let dwell = 0, lastX = 0, lastY = 0, dwellDir: -1 | 0 | 1 = 0;
+  const EDGE_DWELL_MS = 650;
+
+  // Drawn as tinted boxes over the text: Safari won't paint ::highlight on unselectable text.
+  const layer = doc.createElement("div");
+  layer.className = "reader-sel-layer";
+  const paint = () => {
+    layer.replaceChildren();
+    if (!range) return layer.remove();
+    if (!layer.isConnected) doc.documentElement.appendChild(layer);
+    for (const b of Array.from(range.getClientRects())) {
+      if (b.width < 1) continue;
+      const box = doc.createElement("div");
+      box.style.cssText = `left:${b.left}px;top:${b.top}px;width:${b.width}px;height:${b.height}px`;
+      layer.appendChild(box);
+    }
+  };
+  const clear = () => {
+    range = anchor = null;
+    shown = false;
+    paint();
+  };
+
+  const isTouch = (e: PointerEvent) => e.pointerType === "touch" || e.pointerType === "pen";
+
+  doc.addEventListener("pointerdown", (e) => {
+    if (!isTouch(e)) return;
+    if (shown) { clear(); opts.onClear(); }
+    x0 = e.clientX; y0 = e.clientY;
+    clearTimeout(timer);
+    timer = win.setTimeout(() => {
+      const w = wordAt(doc, x0, y0);
+      if (!w) return;
+      anchor = w;
+      range = w.cloneRange();
+      selecting = true;
+      doc.documentElement.dataset.selecting = "1";
+      paint();
+    }, HOLD_MS);
+  });
+
+  doc.addEventListener("pointermove", (e) => {
+    if (!isTouch(e)) return;
+    if (!selecting) {
+      if (Math.hypot(e.clientX - x0, e.clientY - y0) > SLOP) clearTimeout(timer);
+      return;
+    }
+    e.preventDefault();
+    lastX = e.clientX; lastY = e.clientY;
+    watchEdge();
+    extendTo(e.clientX, e.clientY);
+  });
+
+  // Finger resting at the edge while selecting: turn the page and keep selecting.
+  function watchEdge() {
+    const d = opts.edge?.at(lastX) ?? 0;
+    if (d === dwellDir) return;
+    dwellDir = d;
+    clearTimeout(dwell);
+    if (!d) return;
+    const tick = () => {
+      if (!selecting || dwellDir !== d) return;
+      if (opts.edge!.turn(d)) {
+        // after the page has moved, the same finger position points at new words
+        win.setTimeout(() => { extendTo(lastX, lastY); dwell = win.setTimeout(tick, EDGE_DWELL_MS); }, 350);
+      }
+    };
+    dwell = win.setTimeout(tick, EDGE_DWELL_MS);
+  }
+
+  function extendTo(x: number, y: number) {
+    const w = wordAt(doc, x, y);
+    if (!w || !anchor) return;
+    const r = doc.createRange();
+    if (w.compareBoundaryPoints(Range.START_TO_START, anchor) < 0) {
+      r.setStart(w.startContainer, w.startOffset);
+      r.setEnd(anchor.endContainer, anchor.endOffset);
+    } else {
+      r.setStart(anchor.startContainer, anchor.startOffset);
+      r.setEnd(w.endContainer, w.endOffset);
+    }
+    range = r;
+    paint();
+  }
+
+  const finish = (e: PointerEvent) => {
+    if (!isTouch(e)) return;
+    clearTimeout(timer);
+    clearTimeout(dwell);
+    dwellDir = 0;
+    if (!selecting) return;
+    selecting = false;
+    justSelected = Date.now();
+    // keep the flag until this touch's touchend has been seen by the swipe handler
+    win.setTimeout(() => delete doc.documentElement.dataset.selecting, 50);
+    const text = range?.toString().trim() ?? "";
+    if (text.length < 1) return clear();
+    shown = true;
+    opts.onSelect(text, clear, visibleRect(range!));
+  };
+  doc.addEventListener("pointerup", finish);
+  doc.addEventListener("pointercancel", finish);
+
+  // A long press must not also count as a tap (which would turn the page).
+  win.addEventListener("click", (e) => {
+    if (Date.now() - justSelected < 600) { e.stopPropagation(); e.preventDefault(); }
+  }, true);
+  doc.addEventListener("contextmenu", (e) => e.preventDefault());
+}

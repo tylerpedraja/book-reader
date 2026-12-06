@@ -4,17 +4,15 @@ import { getChapters } from "../epub";
 import { ensureSummaries, type Position } from "../ai";
 import { createChat } from "./chat";
 import { createSearchPanel } from "./search-panel";
+import { flash, locate, openPeek } from "./peek";
 import { takePendingJump, setPendingJump, type Hit } from "../search";
 import { sanitizeBookDoc } from "../sanitize";
+import { installTouchSelect } from "../touch-select";
 import { currentHinge, watchHinge } from "../fold";
 import { h, icon, toast } from "../ui";
+import { styleBook } from "../book-look";
 
-const THEMES = {
-  paper: { body: { background: "#FBF8F3", color: "#1F1B16" }, a: { color: "#2F5D8A" } },
-  white: { body: { background: "#FFFFFF", color: "#1F1B16" }, a: { color: "#2F5D8A" } },
-  dark: { body: { background: "#1A1714", color: "#EDE6DA" }, a: { color: "#9CC0E6" } },
-};
-const FONT_CSS = "https://fonts.googleapis.com/css2?family=Literata:opsz,wght@7..72,400;7..72,600&display=swap";
+
 
 export async function readerView(root: HTMLElement, bookId: string) {
   const d = await db();
@@ -62,7 +60,7 @@ export async function readerView(root: HTMLElement, bookId: string) {
     icon("chat", 18), h("span", {}, "Ask"));
   const search = createSearchPanel({
     bookId,
-    onJump: (hit, term) => jumpTo(hit, term),
+    onJump: (hit, term) => peekAt(hit, term),
     onOpenChange: (open) => { shell.classList.toggle("search-open", open); if (open) chat.close(); },
   });
   const closePanels = () => { chat.close(); search.close(); };
@@ -103,17 +101,7 @@ export async function readerView(root: HTMLElement, bookId: string) {
     // Needed for taps, swipes and selection on iPhone; the book's own scripts are stripped (sanitize.ts).
     allowScriptedContent: true,
   } as never);
-  for (const [name, rules] of Object.entries(THEMES)) rendition.themes.register(name, rules);
-  rendition.themes.select(settings.theme);
-  rendition.themes.font("Literata, Georgia, serif");
-  rendition.themes.fontSize(`${settings.fontSize}%`);
-  // App feel inside the page too: no double-tap zoom, no bounce; long-press still selects text.
-  rendition.themes.default({
-    html: { "touch-action": "manipulation", "overscroll-behavior": "none", "-webkit-text-size-adjust": "100%" },
-    body: { "overscroll-behavior": "none" },
-    "::selection": { background: "rgba(47, 93, 138, 0.28)" },
-  });
-  rendition.hooks.content.register((contents: { addStylesheet: (u: string) => void }) => contents.addStylesheet(FONT_CSS));
+  styleBook(rendition, settings.theme, settings.fontSize);
 
   /* ---------- book pose: one page each side of the hinge ---------- */
   const SPINE_MARGIN = 28; // text margin either side of the hinge
@@ -196,9 +184,8 @@ export async function readerView(root: HTMLElement, bookId: string) {
       h("span", { class: "strong" }, bookRec.title),
       ch ? h("span", { class: "muted" }, ` · ${ch.title}`) : "",
     );
-    const { page, total } = loc.start.displayed;
-    const endPage = loc.end.index === loc.start.index ? loc.end.displayed.page : page;
-    posLabel.textContent = `${bookRec.percent !== undefined ? Math.round(bookRec.percent * 100) + "% · " : ""}${endPage > page ? `pp. ${page}–${endPage}` : `p. ${page}`} of ${total}`;
+    posLabel.dataset.cfi = loc.start.cfi; // tests use it to see the page changed
+    posLabel.textContent = bookRec.percent !== undefined ? `${Math.round(bookRec.percent * 100)}%` : "";
     clearTimeout(saveTimer);
     saveTimer = window.setTimeout(async () => {
       const cur = (await d.get("books", bookId))!;
@@ -213,6 +200,13 @@ export async function readerView(root: HTMLElement, bookId: string) {
       });
     }
   });
+
+  /** Run on every page of the book: the ones showing now and every one loaded later. */
+  type PageContents = { document: Document; window: Window };
+  function onEveryPage(fn: (c: PageContents) => void) {
+    rendition.hooks.content.register(fn);
+    (rendition.getContents() as unknown as PageContents[]).forEach(fn);
+  }
 
   /* ---------- page turning ---------- */
   const next = () => rendition.next();
@@ -235,10 +229,11 @@ export async function readerView(root: HTMLElement, bookId: string) {
   });
 
   // Swipes inside the page
-  rendition.hooks.content.register((contents: { document: Document }) => {
+  onEveryPage((contents) => {
     let x0 = 0, y0 = 0;
     contents.document.addEventListener("touchstart", (e) => { x0 = e.touches[0].clientX; y0 = e.touches[0].clientY; }, { passive: true });
     contents.document.addEventListener("touchend", (e) => {
+      if (contents.document.documentElement.dataset.selecting) return; // finishing a word selection
       const dx = e.changedTouches[0].clientX - x0, dy = e.changedTouches[0].clientY - y0;
       if (Math.abs(dx) > 50 && Math.abs(dx) > Math.abs(dy) * 1.5) (dx < 0 ? next : prev)();
     }, { passive: true });
@@ -268,18 +263,78 @@ export async function readerView(root: HTMLElement, bookId: string) {
   rendition.on("keyup", onKey);
 
   /* ---------- selection: ask about a passage ---------- */
+  // Put the bar just above the selected text, or below it if there's no room, never over it.
+  function placeSelBar(rect: DOMRect | undefined, frame: HTMLElement | null) {
+    const st = stage.getBoundingClientRect();
+    const v = viewer.getBoundingClientRect();
+    const barH = selBar.offsetHeight || 52, barW = selBar.offsetWidth || 300;
+    let top: number, cx: number;
+    if (!rect || !frame) {
+      top = st.bottom - barH - 12;
+      cx = st.left + st.width / 2;
+    } else {
+      const f = frame.getBoundingClientRect();
+      const sTop = f.top + rect.top, sBottom = f.top + rect.bottom;
+      cx = Math.min(Math.max(f.left + rect.left + rect.width / 2, v.left), v.right);
+      if (sTop - barH - 12 >= st.top) top = sTop - barH - 12;
+      else if (sBottom + barH + 12 <= st.bottom) top = sBottom + 12;
+      else top = st.top + 8; // selection fills the page: top of the page
+    }
+    const half = barW / 2 + 8;
+    cx = Math.min(Math.max(cx, half), innerWidth - half);
+    Object.assign(selBar.style, { top: `${top}px`, bottom: "auto", left: `${cx}px` });
+  }
+
+  function showSelBar(text: string, clearSel: () => void, rect?: DOMRect, frame?: HTMLElement | null) {
+    const clear = () => { clearSel(); selBar.hidden = true; };
+    const btn = (label: string | (string | Node)[], onclick: () => void, cls = "sel-btn") =>
+      h("button", { class: cls, onclick }, ...(Array.isArray(label) ? label : [label]));
+    const main = () => selBar.replaceChildren(
+      btn([icon("chat", 16), "Ask about this"], () => { clear(); chat.open(text); }, "sel-btn strong"),
+      btn("Explain", () => { clear(); chat.askNow("Explain this passage in plain words.", text); }),
+      btn([icon("search", 16), "Find ›"], findMenu),
+      btn("Copy", async () => { await navigator.clipboard?.writeText(text).catch(() => {}); clear(); toast("Copied"); }),
+    );
+    // Find opens a second level, like the iPhone's own menus
+    const findMenu = () => selBar.replaceChildren(
+      btn([icon("back", 16)], main),
+      btn("This book", () => { clear(); search.open(text, "book"); }),
+      btn("All books", () => { clear(); search.open(text, "all"); }),
+    );
+    main();
+    selBar.hidden = false;
+    placeSelBar(rect, frame ?? null);
+  }
+
+  // Touch screens: our own press-and-hold selection (no iPhone Copy/Look Up menu).
+  onEveryPage((contents) =>
+    installTouchSelect(contents.document, {
+      onSelect: (text, clear, rect) => showSelBar(text, clear, rect, contents.window.frameElement as HTMLElement | null),
+      onClear: () => { selBar.hidden = true; },
+      edge: {
+        at(clientX) {
+          const frame = contents.window.frameElement as HTMLElement | null;
+          const x = (frame?.getBoundingClientRect().left ?? 0) + clientX;
+          const v = viewer.getBoundingClientRect();
+          return x > v.right - 36 ? 1 : x < v.left + 36 ? -1 : 0;
+        },
+        // only within this chapter: a selection can't span two chapter files
+        turn(dir) {
+          const loc = rendition.currentLocation() as unknown as { start: { displayed: { page: number } }; end: { displayed: { page: number; total: number } } };
+          if (dir > 0 && loc.end.displayed.page >= loc.end.displayed.total) return false;
+          if (dir < 0 && loc.start.displayed.page <= 1) return false;
+          (dir > 0 ? next : prev)();
+          return true;
+        },
+      },
+    }));
+
+  // Mouse and trackpad: the browser's own selection.
   rendition.on("selected", (_cfi: string, contents: { window: Window }) => {
     const text = contents.window.getSelection()?.toString().trim() ?? "";
     if (text.length < 2) return;
-    const clear = () => { contents.window.getSelection()?.removeAllRanges(); selBar.hidden = true; };
-    selBar.replaceChildren(
-      h("button", { class: "sel-btn strong", onclick: () => { clear(); chat.open(text); } }, icon("chat", 16), "Ask about this"),
-      h("button", { class: "sel-btn", onclick: () => { clear(); chat.askNow("Explain this passage in plain words.", text); } }, "Explain"),
-      h("button", { class: "sel-btn", onclick: () => { clear(); search.open(text, "book"); } }, icon("search", 16), "Find in book"),
-      h("button", { class: "sel-btn", onclick: () => { clear(); search.open(text, "all"); } }, "All books"),
-      h("button", { class: "sel-btn", onclick: async () => { await navigator.clipboard?.writeText(text).catch(() => {}); clear(); toast("Copied"); } }, "Copy"),
-    );
-    selBar.hidden = false;
+    const r = contents.window.getSelection()?.getRangeAt(0).getBoundingClientRect();
+    showSelBar(text, () => contents.window.getSelection()?.removeAllRanges(), r, contents.window.frameElement as HTMLElement | null);
   });
 
   /* ---------- Aa and contents ---------- */
@@ -337,32 +392,33 @@ export async function readerView(root: HTMLElement, bookId: string) {
   }
 
   /* ---------- search results: go to the place, highlight it briefly ---------- */
-  async function jumpTo(hit: Hit, term: string) {
+  async function jumpTo(hit: Pick<Hit, "bookId" | "chapterIndex" | "n">, term: string, knownCfi?: string) {
     if (hit.bookId !== bookId) {
       setPendingJump({ bookId: hit.bookId, chapterIndex: hit.chapterIndex, n: hit.n, term });
       location.hash = `#/book/${encodeURIComponent(hit.bookId)}`;
       return;
     }
-    const section = book.spine.get(hit.chapterIndex) as unknown as {
-      href: string; load(l: unknown): Promise<unknown>; find(q: string): { cfi: string }[];
-    };
-    let cfi: string | undefined;
-    try {
-      await section.load(book.load.bind(book));
-      const found = section.find(term);
-      cfi = found[Math.min(hit.n, found.length - 1)]?.cfi;
-    } catch (e) {
-      console.warn("find failed", e);
-    }
-    await rendition.display(cfi ?? section.href);
-    if (cfi) {
-      const hl = cfi;
-      rendition.annotations.highlight(hl, {}, undefined, "find-hl", { fill: "#F2C94C", "fill-opacity": "0.45" });
-      setTimeout(() => rendition.annotations.remove(hl, "highlight"), 4000);
-    }
+    const { cfi, href } = knownCfi ? { cfi: knownCfi, href: "" } : await locate(book, hit.chapterIndex, hit.n, term);
+    await rendition.display(cfi ?? href);
+    if (cfi && !knownCfi) flash(rendition, cfi);
+  }
+
+  // Tapping a Find result opens a temporary copy of the book there; your place stays put.
+  async function peekAt(hit: Hit, term: string) {
+    shell.classList.add("peeking");
+    await openPeek({
+      host: shell,
+      hit,
+      term,
+      theme: (await getSettings()).theme,
+      fontSize: (await getSettings()).fontSize,
+      sameBook: hit.bookId === bookId,
+      onReadHere: (cfi) => jumpTo(hit, term, hit.bookId === bookId ? cfi : undefined),
+      onClose: () => shell.classList.remove("peeking"),
+    }).catch((e) => { console.error("peek failed", e); shell.classList.remove("peeking"); });
   }
   const pending = takePendingJump(bookId);
-  if (pending) jumpTo({ bookId, chapterIndex: pending.chapterIndex, n: pending.n } as Hit, pending.term).catch(console.warn);
+  if (pending) jumpTo({ bookId, chapterIndex: pending.chapterIndex, n: pending.n }, pending.term).catch(console.warn);
 
   /* ---------- keep the page fitted ---------- */
   const ro = new ResizeObserver(() => (rendition as unknown as { resize(): void }).resize());

@@ -52,13 +52,13 @@ test("tap and swipe turn pages", async ({ page }) => {
   const box = (await page.locator(".stage").boundingBox())!;
   const y = box.y + box.height / 2;
 
-  const before = await label.textContent();
+  const before = await label.getAttribute("data-cfi");
   await page.mouse.click(box.x + box.width * 0.9, y); // tap right edge
-  await expect(label).not.toHaveText(before!, { timeout: 5000 });
+  await expect(label).not.toHaveAttribute("data-cfi", before!, { timeout: 5000 });
 
-  const after = await label.textContent();
+  const after = await label.getAttribute("data-cfi");
   await page.mouse.click(box.x + box.width * 0.1, y); // tap left edge
-  await expect(label).not.toHaveText(after!, { timeout: 5000 });
+  await expect(label).not.toHaveAttribute("data-cfi", after!, { timeout: 5000 });
   expect(errors).toEqual([]);
 });
 
@@ -110,12 +110,12 @@ test("edge strips turn pages; Aa and Contents show when open", async ({ page }) 
   await addSample(page);
   await openBook(page);
   const label = page.locator(".pos-label");
-  const before = await label.textContent();
+  const before = await label.getAttribute("data-cfi");
   await page.getByRole("button", { name: "Next page" }).click();
-  await expect(label).not.toHaveText(before!);
-  const mid = await label.textContent();
+  await expect(label).not.toHaveAttribute("data-cfi", before!);
+  const mid = await label.getAttribute("data-cfi");
   await page.getByRole("button", { name: "Previous page" }).click();
-  await expect(label).not.toHaveText(mid!);
+  await expect(label).not.toHaveAttribute("data-cfi", mid!);
 
   const aa = page.getByRole("button", { name: "Text size and theme" });
   await aa.click();
@@ -156,7 +156,129 @@ test("find a word in this book and all books, then jump to it", async ({ page })
   await expect(page.locator(".find-group").filter({ hasText: "Hostile Test Book" })).toHaveCount(1);
   await page.getByRole("button", { name: "This book" }).click();
 
+  // A result opens in a temporary copy; your own place doesn't move.
   await hit.click();
+  const peek = page.locator(".peek");
+  await expect(peek).toBeVisible();
+  await expect(peek.locator(".peek-where")).toContainText("The Debt");
+  await expect(peek.frameLocator("iframe").first().locator("body")).toContainText("Silas Crane", { timeout: 10_000 });
+  await expect(page.locator(".reader-title")).toContainText("The Keeper");
+  await peek.getByRole("button", { name: "Close search result" }).click();
+  await expect(peek).toHaveCount(0);
+  await expect(page.locator(".reader-title")).toContainText("The Keeper");
+
+  // "Read from here" moves your place to the result.
+  await page.getByRole("button", { name: "Find in books" }).click();
+  await page.locator(".find-hit").first().click();
+  await page.locator(".peek").getByRole("button", { name: "Read from here" }).click();
   await expect(page.locator(".reader-title")).toContainText("The Debt", { timeout: 10_000 });
   expect(errors).toEqual([]);
+});
+
+test("links inside the book go to the right chapter", async ({ page }) => {
+  const errors = watchErrors(page);
+  await addSample(page);
+  const frame = await openBook(page);
+  await frame.locator("#to-debt").click();
+  await expect(page.locator(".reader-title")).toContainText("The Debt", { timeout: 10_000 });
+  expect(page.url()).toContain("#/book/");
+  expect(errors).toEqual([]);
+});
+
+test("a picture bigger than the page fits on one page", async ({ page }) => {
+  await addSample(page);
+  const frame = await openBook(page);
+  await frame.locator("#to-debt").click();
+  await expect(page.locator(".reader-title")).toContainText("The Debt", { timeout: 10_000 });
+  const fits = await page.locator(".viewer iframe").first().evaluate((iframe: HTMLIFrameElement) => {
+    const img = iframe.contentDocument!.getElementById("map")!;
+    const r = img.getBoundingClientRect();
+    return { h: r.height, frameH: iframe.clientHeight, w: r.width };
+  });
+  expect(fits.h).toBeGreaterThan(50);
+  expect(fits.h).toBeLessThanOrEqual(fits.frameH);
+});
+
+test("press and hold selects words with our bar, not the browser's", async ({ page }, info) => {
+  test.skip(info.project.name !== "iphone", "touch screens");
+  await addSample(page);
+  await openBook(page);
+  const iframe = page.locator(".viewer iframe").first();
+  // where are the words "Maren" and "Holt" inside the page?
+  const pts = await iframe.evaluate((f: HTMLIFrameElement) => {
+    const doc = f.contentDocument!;
+    const p = Array.from(doc.querySelectorAll("p")).find((x) => x.textContent!.startsWith("Maren Holt"))!;
+    const t = p.firstChild as Text;
+    const at = (i: number) => { const r = doc.createRange(); r.setStart(t, i); r.setEnd(t, i + 1); const b = r.getBoundingClientRect(); return { x: b.left + b.width / 2, y: b.top + b.height / 2 }; };
+    return { a: at(1), b: at(7) };
+  });
+  const fire = (type: string, x: number, y: number) => iframe.evaluate((f: HTMLIFrameElement, [type, x, y]) => {
+    const doc = f.contentDocument!;
+    (doc.elementFromPoint(x as number, y as number) ?? doc.body).dispatchEvent(new PointerEvent(type as string, { pointerType: "touch", pointerId: 7, clientX: x as number, clientY: y as number, bubbles: true, cancelable: true }));
+  }, [type, x, y] as const);
+  await fire("pointerdown", pts.a.x, pts.a.y);
+  await page.waitForTimeout(700);
+  await fire("pointermove", pts.b.x, pts.b.y);
+  await fire("pointerup", pts.b.x, pts.b.y);
+  await expect(page.locator(".sel-bar")).toBeVisible();
+  await expect(page.locator(".sel-bar")).toContainText("Ask about this");
+  // the bar sits beside the selected words, not on top of them
+  const bar = (await page.locator(".sel-bar").boundingBox())!;
+  const fb = (await iframe.boundingBox())!;
+  const wordTop = fb.y + pts.a.y - 10, wordBottom = fb.y + pts.b.y + 10;
+  expect(bar.y + bar.height <= wordTop || bar.y >= wordBottom).toBe(true);
+  // the browser's own selection stays empty, so its Copy/Look Up menu never appears
+  expect(await iframe.evaluate((f: HTMLIFrameElement) => f.contentWindow!.getSelection()!.toString())).toBe("");
+
+  await page.locator(".sel-bar").getByRole("button", { name: /Find/ }).click();
+  await page.locator(".sel-bar").getByRole("button", { name: "All books" }).click();
+  await expect(page.locator("#find-q")).toHaveValue("Maren Holt");
+  await expect(page.locator(".find-summary")).toContainText(/match/);
+});
+
+test("hold at the page edge to select across pages; prompts follow the selection", async ({ page }, info) => {
+  test.skip(info.project.name !== "iphone", "touch screens");
+  await page.goto("/#/settings");
+  await page.locator("#key").fill("sk-ant-test");
+  await page.locator("#key").press("Tab");
+  await addSample(page);
+  await openBook(page);
+  const iframe = page.locator(".viewer iframe").first();
+  const fire = (type: string, x: number, y: number) => iframe.evaluate((f: HTMLIFrameElement, [type, x, y]) => {
+    const doc = f.contentDocument!;
+    (doc.elementFromPoint(x as number, y as number) ?? doc.body).dispatchEvent(new PointerEvent(type as string, { pointerType: "touch", pointerId: 7, clientX: x as number, clientY: y as number, bubbles: true, cancelable: true }));
+  }, [type, x, y] as const);
+  const start = await iframe.evaluate((f: HTMLIFrameElement) => {
+    const doc = f.contentDocument!;
+    const t = Array.from(doc.querySelectorAll("p")).find((x) => x.textContent!.startsWith("Maren Holt"))!.firstChild as Text;
+    const r = doc.createRange(); r.setStart(t, 1); r.setEnd(t, 2); const b = r.getBoundingClientRect();
+    return { x: b.left + 2, y: b.top + b.height / 2 };
+  });
+
+  // one word → "Tell me about"
+  await fire("pointerdown", start.x, start.y);
+  await page.waitForTimeout(600);
+  await fire("pointerup", start.x, start.y);
+  await page.locator(".sel-bar").getByRole("button", { name: /Ask about this/ }).click();
+  await expect(page.locator(".quick")).toContainText("Tell me about “Maren”");
+  await expect(page.locator(".quick")).not.toContainText("Catch me up");
+  await page.getByRole("button", { name: "Close chat" }).first().click();
+
+  // hold, drag to the right edge, wait: the page turns and the selection carries on
+  const label = page.locator(".pos-label");
+  const cfi = await label.getAttribute("data-cfi");
+  const frameBox = (await iframe.boundingBox())!;
+  const v = (await page.locator(".viewer").boundingBox())!;
+  const edgeX = v.x + v.width - 12 - frameBox.x, midY = start.y + 200;
+  await fire("pointerdown", start.x, start.y);
+  await page.waitForTimeout(600);
+  await fire("pointermove", edgeX, midY);
+  await expect(label).not.toHaveAttribute("data-cfi", cfi!, { timeout: 3000 });
+  await page.waitForTimeout(500);
+  await fire("pointermove", edgeX - 120, midY);
+  await fire("pointerup", edgeX - 120, midY);
+  await page.locator(".sel-bar").getByRole("button", { name: /Ask about this/ }).click();
+  await expect(page.locator(".quick")).toContainText("Summarize this passage");
+  const quote = await page.locator(".quote-chip").textContent();
+  expect(quote!.length).toBeGreaterThan(130);
 });
