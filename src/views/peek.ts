@@ -35,6 +35,7 @@ export async function openPeek(opts: {
   term: string;
   theme: string;
   fontSize: number;
+  uniform: boolean;
   sameBook: boolean;
   onReadHere: (cfi: string | undefined) => void; // move your real place here
   onClose: () => void;
@@ -79,7 +80,7 @@ export async function openPeek(opts: {
   const rendition = book.renderTo(viewer, {
     width: "100%", height: "100%", flow: "paginated", spread: "auto", minSpreadWidth: 600, allowScriptedContent: true,
   } as never);
-  styleBook(rendition, opts.theme, opts.fontSize);
+  styleBook(rendition, opts.theme, opts.fontSize, opts.uniform);
   rendition.hooks.content.register((contents: { document: Document }) => {
     let x0 = 0;
     contents.document.addEventListener("touchstart", (e) => { x0 = e.touches[0].clientX; }, { passive: true });

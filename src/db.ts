@@ -136,6 +136,7 @@ export interface Settings {
   spoilerSafe: boolean;
   theme: "paper" | "white" | "dark";
   fontSize: number;      // percent
+  uniformStyle: boolean; // override each book's fonts, sizes and spacing so all books look alike
   lastBackup?: number;
 }
 
@@ -148,6 +149,7 @@ export const DEFAULT_SETTINGS: Settings = {
   spoilerSafe: true,
   theme: "paper",
   fontSize: 100,
+  uniformStyle: true,
 };
 
 let cached: Settings | null = null;

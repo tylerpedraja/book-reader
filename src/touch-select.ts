@@ -6,7 +6,7 @@
  */
 
 const WORD = /[\p{L}\p{N}'’\-]/u;
-const HOLD_MS = 450;
+const HOLD_MS = 650; // long enough that a slow swipe is never mistaken for a hold
 const SLOP = 10; // px a finger may wander before the hold becomes a swipe
 
 
@@ -44,6 +44,8 @@ export function installTouchSelect(doc: Document, opts: {
   onClear: () => void;
   /** Selecting across pages: hold the finger at a page edge to turn the page. */
   edge?: { at(clientX: number): -1 | 0 | 1; turn(dir: -1 | 1): boolean };
+  /** Called the moment a hold becomes a selection (for a haptic tap). */
+  onStart?: () => void;
 }) {
   const win = doc.defaultView!;
   const style = doc.createElement("style");
@@ -100,6 +102,7 @@ export function installTouchSelect(doc: Document, opts: {
       selecting = true;
       doc.documentElement.dataset.selecting = "1";
       paint();
+      opts.onStart?.();
     }, HOLD_MS);
   });
 

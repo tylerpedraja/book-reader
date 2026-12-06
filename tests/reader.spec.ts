@@ -217,7 +217,7 @@ test("press and hold selects words with our bar, not the browser's", async ({ pa
     (doc.elementFromPoint(x as number, y as number) ?? doc.body).dispatchEvent(new PointerEvent(type as string, { pointerType: "touch", pointerId: 7, clientX: x as number, clientY: y as number, bubbles: true, cancelable: true }));
   }, [type, x, y] as const);
   await fire("pointerdown", pts.a.x, pts.a.y);
-  await page.waitForTimeout(700);
+  await page.waitForTimeout(800);
   await fire("pointermove", pts.b.x, pts.b.y);
   await fire("pointerup", pts.b.x, pts.b.y);
   await expect(page.locator(".sel-bar")).toBeVisible();
@@ -257,10 +257,11 @@ test("hold at the page edge to select across pages; prompts follow the selection
 
   // one word → "Tell me about"
   await fire("pointerdown", start.x, start.y);
-  await page.waitForTimeout(600);
+  await page.waitForTimeout(800);
   await fire("pointerup", start.x, start.y);
   await page.locator(".sel-bar").getByRole("button", { name: /Ask about this/ }).click();
-  await expect(page.locator(".quick")).toContainText("Tell me about “Maren”");
+  await expect(page.locator(".quick")).toContainText("Tell me about Maren");
+  await expect(page.locator(".quick .pill-var")).toHaveText("Maren");
   await expect(page.locator(".quick")).not.toContainText("Catch me up");
   await page.getByRole("button", { name: "Close chat" }).first().click();
 
@@ -271,7 +272,7 @@ test("hold at the page edge to select across pages; prompts follow the selection
   const v = (await page.locator(".viewer").boundingBox())!;
   const edgeX = v.x + v.width - 12 - frameBox.x, midY = start.y + 200;
   await fire("pointerdown", start.x, start.y);
-  await page.waitForTimeout(600);
+  await page.waitForTimeout(800);
   await fire("pointermove", edgeX, midY);
   await expect(label).not.toHaveAttribute("data-cfi", cfi!, { timeout: 3000 });
   await page.waitForTimeout(500);
@@ -281,4 +282,26 @@ test("hold at the page edge to select across pages; prompts follow the selection
   await expect(page.locator(".quick")).toContainText("Summarize this passage");
   const quote = await page.locator(".quote-chip").textContent();
   expect(quote!.length).toBeGreaterThan(130);
+});
+
+test("uniform look evens out a book's own fonts; the switch brings them back", async ({ page }) => {
+  await addSample(page);
+  await openBook(page);
+  const iframe = page.locator(".viewer iframe").first();
+  // give one paragraph its own odd font and size, as some books do
+  const size = () => iframe.evaluate((f: HTMLIFrameElement) => {
+    const doc = f.contentDocument!;
+    const p = doc.querySelectorAll("p")[1] as HTMLElement;
+    p.style.setProperty("font-size", "9px");
+    p.style.setProperty("font-family", "Courier");
+    const body = getComputedStyle(doc.body).fontSize;
+    return { p: getComputedStyle(p).fontSize, body, family: getComputedStyle(p).fontFamily };
+  });
+  const on = await size();
+  expect(on.p).toBe(on.body);
+  expect(on.family).toContain("Literata");
+
+  await page.getByRole("button", { name: "Text size and theme" }).click();
+  await page.getByRole("switch", { name: /book’s own fonts/ }).click();
+  await expect.poll(async () => (await size()).p).toBe("9px");
 });

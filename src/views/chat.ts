@@ -195,12 +195,13 @@ export async function createChat(opts: {
   // Quick prompts follow what's selected: one word, a passage, or nothing.
   const quick = h("div", { class: "quick" });
   function paintQuick() {
-    const pill = (label: string, onclick: () => void) => h("button", { type: "button", class: "pill", onclick }, label);
+    const pill = (label: string | (string | Node)[], onclick: () => void) =>
+      h("button", { type: "button", class: "pill", onclick }, ...(Array.isArray(label) ? label : [label]));
     const words = quote?.split(/\s+/).filter(Boolean) ?? [];
     const first = words.length === 1 ? words[0].replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, "") : "";
     quick.replaceChildren(
       ...(first
-        ? [pill(`Tell me about “${first}”`, () => send(`Tell me about “${first}”: what it means here and its role in the story so far.`, quote))]
+        ? [pill(["Tell me about ", h("b", { class: "pill-var" }, first)], () => send(`Tell me about “${first}”: what it means here and its role in the story so far.`, quote))]
         : quote
           ? [pill("Summarize this passage", () => send("Summarize this passage in plain words.", quote))]
           : []),

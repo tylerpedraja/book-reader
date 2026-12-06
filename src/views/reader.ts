@@ -10,7 +10,8 @@ import { sanitizeBookDoc } from "../sanitize";
 import { installTouchSelect } from "../touch-select";
 import { currentHinge, watchHinge } from "../fold";
 import { h, icon, toast } from "../ui";
-import { styleBook } from "../book-look";
+import { setUniform, styleBook } from "../book-look";
+import { haptic } from "../haptic";
 
 
 
@@ -101,7 +102,7 @@ export async function readerView(root: HTMLElement, bookId: string) {
     // Needed for taps, swipes and selection on iPhone; the book's own scripts are stripped (sanitize.ts).
     allowScriptedContent: true,
   } as never);
-  styleBook(rendition, settings.theme, settings.fontSize);
+  styleBook(rendition, settings.theme, settings.fontSize, settings.uniformStyle);
 
   /* ---------- book pose: one page each side of the hinge ---------- */
   const SPINE_MARGIN = 28; // text margin either side of the hinge
@@ -311,6 +312,7 @@ export async function readerView(root: HTMLElement, bookId: string) {
     installTouchSelect(contents.document, {
       onSelect: (text, clear, rect) => showSelBar(text, clear, rect, contents.window.frameElement as HTMLElement | null),
       onClear: () => { selBar.hidden = true; },
+      onStart: haptic,
       edge: {
         at(clientX) {
           const frame = contents.window.frameElement as HTMLElement | null;
@@ -376,6 +378,19 @@ export async function readerView(root: HTMLElement, bookId: string) {
               },
             }, "Aa")),
         ),
+        h("div", { class: "pop-row" },
+          h("div", {}, h("div", {}, "Book’s own fonts"), h("div", { class: "muted small" }, "Off: every book looks the same")),
+          h("button", {
+            class: "switch", role: "switch", "aria-label": "Use the book’s own fonts and sizes",
+            "aria-checked": String(!settings.uniformStyle),
+            onclick: async (e: Event) => {
+              settings.uniformStyle = !settings.uniformStyle;
+              (e.currentTarget as HTMLElement).setAttribute("aria-checked", String(!settings.uniformStyle));
+              setUniform(rendition, settings.uniformStyle);
+              await saveSettings({ uniformStyle: settings.uniformStyle });
+            },
+          }, h("span")),
+        ),
       );
     } else {
       popover.replaceChildren(
@@ -412,6 +427,7 @@ export async function readerView(root: HTMLElement, bookId: string) {
       term,
       theme: (await getSettings()).theme,
       fontSize: (await getSettings()).fontSize,
+      uniform: (await getSettings()).uniformStyle,
       sameBook: hit.bookId === bookId,
       onReadHere: (cfi) => jumpTo(hit, term, hit.bookId === bookId ? cfi : undefined),
       onClose: () => shell.classList.remove("peeking"),

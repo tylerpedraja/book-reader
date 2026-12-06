@@ -8,8 +8,50 @@ export const THEMES = {
 };
 export const FONT_CSS = "https://fonts.googleapis.com/css2?family=Literata:opsz,wght@7..72,400;7..72,600&display=swap";
 
-export function styleBook(rendition: Rendition, theme: string, fontSize: number) {
+/**
+ * "Uniform" look: one typeface, one body size and line spacing for every book. Keeps what carries
+ * meaning: italics, bold, alignment, indents, heading sizes (normalized), code in monospace.
+ */
+const U = "html.uniform";
+const UNIFORM_CSS = `
+${U} body *:not(pre):not(code):not(kbd):not(samp):not(tt) { font-family: inherit !important; }
+${U} body { line-height: 1.55 !important; }
+${U} :is(p, div, li, blockquote, dd, dt, td, th, span, a, section, article, em, i, b, strong, cite) {
+  font-size: inherit !important; line-height: inherit !important; letter-spacing: normal !important; word-spacing: normal !important;
+}
+${U} h1 { font-size: 1.6em !important; line-height: 1.25 !important; }
+${U} h2 { font-size: 1.35em !important; line-height: 1.3 !important; }
+${U} h3 { font-size: 1.15em !important; line-height: 1.35 !important; }
+${U} :is(h4, h5, h6) { font-size: 1em !important; line-height: 1.4 !important; }
+${U} :is(sup, sub) { font-size: 0.75em !important; }
+${U} p { margin-top: 0 !important; margin-bottom: 0.8em !important; }
+`;
+
+type Contents = { document: Document };
+
+function applyUniform(contents: Contents, on: boolean) {
+  const doc = contents.document;
+  if (!doc.getElementById("uniform-style")) {
+    const st = doc.createElement("style");
+    st.id = "uniform-style";
+    st.textContent = UNIFORM_CSS;
+    (doc.head ?? doc.documentElement).appendChild(st);
+  }
+  doc.documentElement.classList.toggle("uniform", on);
+}
+
+let uniformNow = true;
+/** Switch the uniform look on or off for the pages showing now and those loaded later. */
+export function setUniform(rendition: Rendition, on: boolean) {
+  uniformNow = on;
+  (rendition.getContents() as unknown as Contents[]).forEach((c) => applyUniform(c, on));
+  try { (rendition as unknown as { resize(): void }).resize(); } catch { /* not shown yet */ }
+}
+
+export function styleBook(rendition: Rendition, theme: string, fontSize: number, uniform = true) {
   const settings = { theme, fontSize };
+  uniformNow = uniform;
+  rendition.hooks.content.register((c: Contents) => applyUniform(c, uniformNow));
   for (const [name, rules] of Object.entries(THEMES)) rendition.themes.register(name, rules);
   rendition.themes.select(settings.theme);
   rendition.themes.font("Literata, Georgia, serif");
