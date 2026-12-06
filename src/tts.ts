@@ -86,12 +86,12 @@ export async function synthesize(text: string, voice: string, key: string): Prom
 /** Characters already read aloud this month, and what the next `chars` would cost. */
 export async function audioCost(chars: number) {
   const { recs } = await spendSince(startOfMonth());
-  const used = recs.filter((r) => r.kind === "audio").reduce((a, r) => a + r.inputTokens, 0);
+  const used = recs.filter((r) => r.kind === "audio" && r.model.includes("Chirp")).reduce((a, r) => a + r.inputTokens, 0);
   const free = Math.max(0, FREE_CHARS_PER_MONTH - used);
   return { used, usd: Math.max(0, chars - free) * USD_PER_CHAR };
 }
 
-function hash(s: string) {
+export function hash(s: string) {
   // two independent 32-bit hashes: plenty to tell paragraphs apart
   let a = 0x811c9dc5, b = 0x9747b28c;
   for (let i = 0; i < s.length; i++) {
@@ -104,27 +104,191 @@ function hash(s: string) {
 
 export interface Clip { bytes: ArrayBuffer; type: string; cached: boolean }
 
-// Keyed by the words, not where they are: the same text read twice is made once.
+// Keyed by the words (and how they're read), not where they are: the same text read twice is made once.
 export const clipKey = (bookId: string, voice: string, text: string) => `${bookId}|${voice}|${hash(text)}`;
 
+/** A passage to read: its text, and for expressive reading its sentences with a direction each. */
+export interface Speech { text: string; sentences?: string[]; styles?: string[] }
+
+/** The voice as each engine names it: Chirp "en-US-Chirp3-HD-Charon", Gemini "Charon". */
+export const geminiVoice = (chirpVoice: string) => chirpVoice.split("-").pop() || "Charon";
+
 /** The clip from the phone if it's been made before, otherwise from Google (and kept). */
-export async function clip(book: BookRec, text: string, beforeSpend?: (usd: number) => Promise<boolean>): Promise<Clip> {
+export async function clip(book: BookRec, speech: Speech, beforeSpend?: (usd: number) => Promise<boolean>): Promise<Clip> {
   const s = await getSettings();
-  const key = clipKey(book.id, s.ttsVoice, text);
+  const expressive = s.ttsEngine === "gemini" && speech.styles?.length;
+  const voice = expressive ? `${s.ttsGeminiModel}/${geminiVoice(s.ttsVoice)}` : s.ttsVoice;
+  const key = clipKey(book.id, voice, expressive ? `${speech.text}\u0000${speech.styles!.join("|")}` : speech.text);
   const d = await db();
   const saved = await d.get("audio", key);
   if (saved) return { bytes: saved.bytes, type: saved.type, cached: true };
   if (!s.ttsKey) throw new NoTtsKeyError();
-  const { usd } = await audioCost(text.length);
-  if (beforeSpend && !(await beforeSpend(usd))) throw new StoppedError();
-  const bytes = await synthesize(text, s.ttsVoice, s.ttsKey);
+
+  let bytes: ArrayBuffer, usd: number, inputTokens: number, outputTokens: number;
+  if (expressive) {
+    const estimate = geminiCost(s.ttsGeminiModel, speech.text.length, speech.text.length / 15);
+    if (beforeSpend && !(await beforeSpend(estimate))) throw new StoppedError();
+    bytes = await synthesizeGemini(speech.sentences!, speech.styles!, geminiVoice(s.ttsVoice), s.ttsGeminiModel, s.ttsKey);
+    const seconds = wavSeconds(bytes);
+    inputTokens = Math.ceil((speech.text.length + speech.styles!.join(" ").length) / 4);
+    outputTokens = Math.ceil(seconds * AUDIO_TOKENS_PER_SECOND);
+    usd = geminiCostTokens(s.ttsGeminiModel, inputTokens, outputTokens);
+  } else {
+    usd = (await audioCost(speech.text.length)).usd;
+    if (beforeSpend && !(await beforeSpend(usd))) throw new StoppedError();
+    bytes = await synthesize(speech.text, s.ttsVoice, s.ttsKey);
+    inputTokens = speech.text.length;
+    outputTokens = 0;
+  }
   const type = audioType(bytes);
-  await d.put("audio", { key, bookId: book.id, bytes, type, chars: text.length, ts: Date.now() });
+  await d.put("audio", { key, bookId: book.id, bytes, type, chars: speech.text.length, ts: Date.now() });
   await recordSpend({
-    ts: Date.now(), bookId: book.id, bookTitle: book.title, kind: "audio", model: s.ttsVoice,
-    inputTokens: text.length, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, usd, estimatedPrice: false,
+    ts: Date.now(), bookId: book.id, bookTitle: book.title, kind: "audio", model: voice,
+    inputTokens, outputTokens, cacheReadTokens: 0, cacheWriteTokens: 0, usd, estimatedPrice: !!expressive,
   });
+  void trimSavedAudio();
   return { bytes, type, cached: false };
+}
+
+/* ---------- expressive reading: Gemini text-to-speech ---------- */
+
+const GEMINI_BASE = (import.meta.env.VITE_GEMINI_BASE as string | undefined) || "https://generativelanguage.googleapis.com";
+export const AUDIO_TOKENS_PER_SECOND = 25;
+
+/** Gemini TTS list prices, USD per million tokens (text in, audio out). Rates double on 1 Jan 2027. */
+export const GEMINI_MODELS: [id: string, label: string][] = [
+  ["gemini-3.8-flash-lite-tts", "Flash-Lite"],
+  ["gemini-3.8-flash-tts", "Flash"],
+];
+function geminiRates(model: string, now = Date.now()) {
+  const later = now >= Date.UTC(2027, 0, 1);
+  const lite = model.includes("lite");
+  return { input: later ? 1 : 0.5, output: (lite ? 6 : 9) * (later ? 2 : 1) };
+}
+export function geminiCostTokens(model: string, inTokens: number, outTokens: number) {
+  const r = geminiRates(model);
+  return (inTokens * r.input + outTokens * r.output) / 1_000_000;
+}
+/** Rough cost before asking: speech runs at about 15 characters a second. */
+export function geminiCost(model: string, chars: number, seconds: number) {
+  return geminiCostTokens(model, chars / 4, seconds * AUDIO_TOKENS_PER_SECOND);
+}
+/** Rough cost of an hour of listening, for the settings screen (including Claude's directions). */
+export function geminiHourly(model: string) {
+  return geminiCost(model, 54_000, 3600) + 0.01;
+}
+export const CHIRP_HOURLY = 50_000 * USD_PER_CHAR;
+
+/** Length of a WAV clip (16-bit PCM). */
+export function wavSeconds(bytes: ArrayBuffer) {
+  if (bytes.byteLength < 44 || audioType(bytes) !== "audio/wav") return bytes.byteLength / 16_000; // MP3 at ~128 kbps
+  const v = new DataView(bytes);
+  const byteRate = v.getUint32(28, true) || 48_000;
+  return (bytes.byteLength - 44) / byteRate;
+}
+
+/** One request per passage; each sentence is its own turn with its own delivery direction. */
+export async function synthesizeGemini(sentences: string[], styles: string[], voice: string, model: string, key: string): Promise<ArrayBuffer> {
+  const body = {
+    model,
+    input: [{
+      type: "user_input",
+      content: sentences.map((text, i) => ({
+        type: "text",
+        text,
+        annotations: [{ type: "speech_metadata", style: styles[i] || "calm, even narration" }],
+      })),
+    }],
+    response_format: { type: "audio" },
+    generation_config: { speech_config: [{ voice }] },
+  };
+  let r: Response;
+  try {
+    r = await fetch(`${GEMINI_BASE}/v1beta/interactions`, {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-goog-api-key": key },
+      body: JSON.stringify(body),
+    });
+  } catch {
+    throw new TtsError(0);
+  }
+  if (!r.ok) {
+    let detail = "";
+    try { detail = (await r.json()).error?.message ?? ""; } catch { /* not JSON */ }
+    if (/Generative Language API has not been used|generativelanguage.*disabled|SERVICE_DISABLED/i.test(detail))
+      throw new TtsError(r.status, "Turn on the Generative Language API for this key's Google Cloud project (and allow it in the key's API restrictions).");
+    throw new TtsError(r.status, detail);
+  }
+  type Step = { type?: string; content?: { type?: string; data?: string }[] };
+  const j = await r.json() as { steps?: Step[] };
+  const audio = (j.steps ?? []).filter((s) => s.type === "model_output").flatMap((s) => s.content ?? []).filter((c) => c.type === "audio" && c.data);
+  const data = audio[audio.length - 1]?.data;
+  if (!data) throw new TtsError(r.status, "no audio in the reply");
+  return b64ToBytes(data);
+}
+
+/* ---------- silence, for pauses between chapters and scenes ---------- */
+
+const silences = new Map<number, ArrayBuffer>();
+export function silence(ms: number): ArrayBuffer {
+  let b = silences.get(ms);
+  if (!b) {
+    const rate = 8000, n = Math.round((rate * ms) / 1000);
+    b = new ArrayBuffer(44 + n * 2);
+    const v = new DataView(b);
+    const str = (o: number, t: string) => { for (let i = 0; i < t.length; i++) v.setUint8(o + i, t.charCodeAt(i)); };
+    str(0, "RIFF"); v.setUint32(4, 36 + n * 2, true); str(8, "WAVE"); str(12, "fmt ");
+    v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true); v.setUint32(24, rate, true);
+    v.setUint32(28, rate * 2, true); v.setUint16(32, 2, true); v.setUint16(34, 16, true); str(36, "data"); v.setUint32(40, n * 2, true);
+    silences.set(ms, b);
+  }
+  return b;
+}
+
+/* ---------- keeping saved audio to a sensible size ---------- */
+
+const MAX_SAVED_BYTES = 1.5e9; // Gemini audio is uncompressed (about 170 MB an hour)
+let trimming = false;
+async function trimSavedAudio() {
+  if (trimming) return;
+  trimming = true;
+  try {
+    const d = await db();
+    let total = 0;
+    const meta: { key: string; ts: number; size: number }[] = [];
+    let cursor = await d.transaction("audio").store.openCursor();
+    while (cursor) {
+      const size = cursor.value.bytes.byteLength;
+      total += size;
+      meta.push({ key: cursor.value.key, ts: cursor.value.ts, size });
+      cursor = await cursor.continue();
+    }
+    if (total <= MAX_SAVED_BYTES) return;
+    meta.sort((a, b) => a.ts - b.ts); // oldest first
+    for (const m of meta) {
+      if (total <= MAX_SAVED_BYTES * 0.9) break;
+      await d.delete("audio", m.key);
+      total -= m.size;
+    }
+  } finally {
+    trimming = false;
+  }
+}
+
+/* ---------- sentences ---------- */
+
+/** A passage split into sentences (very short pieces join the one before). */
+export function sentencesOf(text: string): string[] {
+  let parts: string[];
+  const Seg = (Intl as unknown as { Segmenter?: new (l: string, o: { granularity: string }) => { segment(t: string): Iterable<{ segment: string }> } }).Segmenter;
+  if (Seg) parts = Array.from(new Seg("en", { granularity: "sentence" }).segment(text), (s) => s.segment.trim());
+  else parts = text.match(/[^.!?…]+(?:[.!?…]+["”’)\]]*\s*|$)/g)?.map((s) => s.trim()) ?? [text];
+  const out: string[] = [];
+  for (const p of parts.filter(Boolean)) {
+    if (out.length && p.length < 12) out[out.length - 1] += ` ${p}`;
+    else out.push(p);
+  }
+  return out.length ? out : [text];
 }
 
 export async function savedAudioSize(bookId?: string) {
@@ -139,7 +303,7 @@ export async function clearSavedAudio() {
 
 /* ---------- the book's text, paragraph by paragraph ---------- */
 
-const BLOCK = "p,h1,h2,h3,h4,h5,h6,li,blockquote,dd,dt,pre,figcaption,div,td,th,caption";
+export const BLOCK = "p,h1,h2,h3,h4,h5,h6,li,blockquote,dd,dt,pre,figcaption,div,td,th,caption";
 
 /** Paragraph-like elements in reading order: innermost blocks that have words in them. */
 export function blockElements(doc: Document): Element[] {

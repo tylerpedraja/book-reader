@@ -2,6 +2,7 @@ import ePub, { type Rendition } from "epubjs";
 import { bookBytes, coverBlob, db, getSettings, saveSettings, type BookRec } from "../db";
 import { formatUsd, totals } from "../cost";
 import { createNarrator, type Chunk } from "../narrator";
+import { createDirector } from "../director";
 import { blockElements } from "../tts";
 import { getChapters } from "../epub";
 import { ensureSummaries, type Position } from "../ai";
@@ -323,6 +324,7 @@ export async function readerView(root: HTMLElement, bookId: string) {
 
     const narrator = createNarrator({
       book, bookRec, rate: settings.ttsRate,
+      director: createDirector(bookRec, (section) => chapterFor(section)?.title ?? ""),
       onChunk: (c) => {
         current = c;
         follow(c, 0, true);
@@ -354,7 +356,7 @@ export async function readerView(root: HTMLElement, bookId: string) {
         const s = await getSettings();
         if (t.week + usd <= s.weeklyLimit && t.month + usd <= s.monthlyLimit) return true;
         const over = t.month + usd > s.monthlyLimit ? `this month (${formatUsd(t.month)} of ${formatUsd(s.monthlyLimit)})` : `this week (${formatUsd(t.week)} of ${formatUsd(s.weeklyLimit)})`;
-        spendOk = confirm(`Reading aloud is past your spending limit ${over}. It's about $1.50 an hour beyond Google's free allowance. Keep going?`);
+        spendOk = confirm(`Reading aloud is past your spending limit ${over}. Keep going?`);
         return spendOk;
       },
     });

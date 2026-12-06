@@ -78,7 +78,7 @@ async function run(opts: {
   return { text, model: msg.model, usd, known, refused: msg.stop_reason === "refusal", usage: msg.usage as Anthropic.Usage };
 }
 
-async function logSpend(book: BookRec, kind: "question" | "summary", r: Result) {
+async function logSpend(book: BookRec, kind: "question" | "summary" | "direction", r: Result) {
   await recordSpend({
     ts: Date.now(),
     bookId: book.id,
@@ -284,4 +284,28 @@ export async function ask(book: BookRec, p: Awaited<ReturnType<typeof prepare>>,
   });
   await logSpend(book, "question", r);
   return r;
+}
+
+/* ---------- directions for expressive reading aloud ---------- */
+
+const DIRECTOR = `You direct an audiobook narrator. For every sentence you're given, write a short delivery direction (2 to 6 words) for how it should sound: mood, pace, loudness, and for dialogue how that character says it (for example "hushed, tense", "light and amused", "slow, heavy with grief", "sharp, urgent", "calm, even narration").
+Read the whole passage first so the directions follow the story's emotional arc. Plain description gets calm, even narration; shift only as much as the text earns, and keep consecutive sentences consistent unless the mood really changes.
+Reply with JSON only: {"p":[["direction for sentence 1","direction for sentence 2"],["..."]]}, one array per passage in order, with exactly one direction per sentence.`;
+
+/** One short direction per sentence, for each passage. Missing ones fall back to calm narration. */
+export async function writeDirections(book: BookRec, chapterTitle: string, passages: string[][]): Promise<string[][]> {
+  const body = passages.map((ss, i) => `<passage n="${i + 1}">\n${ss.map((t, j) => `${j + 1}. ${t}`).join("\n")}\n</passage>`).join("\n");
+  const r = await run({
+    model: MODELS.haiku,
+    system: DIRECTOR,
+    messages: [{ role: "user", content: `Book: ${book.title}${chapterTitle ? `\nChapter: ${chapterTitle}` : ""}\n\n${body}` }],
+    maxTokens: 120 + passages.reduce((a, ss) => a + ss.length * 18, 0),
+  });
+  await logSpend(book, "direction", r);
+  let parsed: string[][] = [];
+  try {
+    const j = JSON.parse(r.text.slice(r.text.indexOf("{"), r.text.lastIndexOf("}") + 1)) as { p?: unknown };
+    if (Array.isArray(j.p)) parsed = j.p.map((a) => (Array.isArray(a) ? a.map((x) => String(x).slice(0, 80)) : []));
+  } catch { /* fall back below */ }
+  return passages.map((ss, i) => ss.map((_, j) => parsed[i]?.[j] || parsed[i]?.[parsed[i].length - 1] || "calm, even narration"));
 }

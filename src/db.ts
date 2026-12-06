@@ -78,7 +78,7 @@ export interface SpendRec {
   ts: number;
   bookId: string;
   bookTitle: string;
-  kind: "question" | "summary" | "audio"; // audio: inputTokens holds the characters read aloud
+  kind: "question" | "summary" | "audio" | "direction"; // audio: inputTokens = characters (Chirp) or text tokens (Gemini), outputTokens = audio tokens
   model: string;
   inputTokens: number;
   outputTokens: number;
@@ -96,7 +96,11 @@ interface Schema extends DBSchema {
   spend: { key: number; value: SpendRec; indexes: { byTs: number } };
   kv: { key: string; value: unknown };
   audio: { key: string; value: AudioRec; indexes: { byBook: string } };
+  directions: { key: string; value: DirectionRec };
 }
+
+/** How each sentence of a passage should sound, written by Claude for expressive reading. */
+export interface DirectionRec { key: string; bookId: string; sentences: string[]; styles: string[] }
 
 /** A clip of read-aloud audio, kept so replaying a passage costs nothing. */
 export interface AudioRec {
@@ -112,7 +116,7 @@ let dbp: Promise<IDBPDatabase<Schema>> | null = null;
 
 export function db() {
   if (!dbp) {
-    dbp = openDB<Schema>("reader", 2, {
+    dbp = openDB<Schema>("reader", 3, {
       upgrade(d, oldVersion) {
         if (oldVersion < 1) {
           d.createObjectStore("books", { keyPath: "id" });
@@ -123,6 +127,7 @@ export function db() {
           d.createObjectStore("kv");
         }
         if (oldVersion < 2) d.createObjectStore("audio", { keyPath: "key" }).createIndex("byBook", "bookId");
+        if (oldVersion < 3) d.createObjectStore("directions", { keyPath: "key" });
       },
     });
   }
@@ -157,6 +162,8 @@ export interface Settings {
   ttsKey: string;        // Google Cloud Text-to-Speech API key, for reading aloud
   ttsVoice: string;      // a Chirp 3 HD voice name
   ttsRate: number;       // playback speed
+  ttsEngine: "chirp" | "gemini"; // steady Chirp 3 HD, or expressive Gemini with a direction per sentence
+  ttsGeminiModel: string;
   lastBackup?: number;
 }
 
@@ -173,6 +180,8 @@ export const DEFAULT_SETTINGS: Settings = {
   ttsKey: "",
   ttsVoice: "en-US-Chirp3-HD-Charon",
   ttsRate: 1,
+  ttsEngine: "chirp",
+  ttsGeminiModel: "gemini-3.8-flash-lite-tts",
   pageLayout: "auto",
 };
 

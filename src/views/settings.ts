@@ -2,7 +2,8 @@ import { getSettings, saveSettings, type Settings } from "../db";
 import { makeBackup, restoreBackup, shareOrDownload } from "../backup";
 import { h, icon, timeAgo, toast } from "../ui";
 import { BUILD, clearLog, copyLog } from "../log";
-import { audioType, clearSavedAudio, savedAudioSize, synthesize, VOICES } from "../tts";
+import { audioType, CHIRP_HOURLY, clearSavedAudio, GEMINI_MODELS, geminiHourly, geminiVoice, savedAudioSize, synthesize, synthesizeGemini, VOICES } from "../tts";
+import { formatUsd, spendSince, startOfMonth } from "../cost";
 
 export async function settingsView(root: HTMLElement) {
   const s = await getSettings();
@@ -54,7 +55,10 @@ export async function settingsView(root: HTMLElement) {
       const key = (await getSettings()).ttsKey;
       if (!key) return toast("Add the read-aloud key first");
       try {
-        const bytes = await synthesize("The beam swept the water every nine seconds, as it always had.", voiceSelect.value, key);
+        const cur = await getSettings();
+        const bytes = cur.ttsEngine === "gemini"
+          ? await synthesizeGemini(["The beam swept the water every nine seconds, as it always had.", "And then, out in the dark, something answered it."], ["calm, even narration", "hushed, uneasy"], geminiVoice(voiceSelect.value), cur.ttsGeminiModel, key)
+          : await synthesize("The beam swept the water every nine seconds, as it always had.", voiceSelect.value, key);
         sample?.pause();
         sample = new Audio(URL.createObjectURL(new Blob([bytes], { type: audioType(bytes) })));
         await sample.play();
@@ -65,6 +69,19 @@ export async function settingsView(root: HTMLElement) {
   }, icon("play", 18));
 
   const audioMb = (await savedAudioSize()) / 1e6;
+
+  // what reading aloud has cost this month (voice and Claude's directions)
+  const monthRecs = (await spendSince(startOfMonth())).recs;
+  const voiceRecs = monthRecs.filter((r) => r.kind === "audio");
+  const dirRecs = monthRecs.filter((r) => r.kind === "direction");
+  const hours = voiceRecs.reduce((a, r) => a + (r.model.includes("Chirp") ? r.inputTokens / 50_000 : r.outputTokens / 25 / 3600), 0);
+  const voiceUsd = voiceRecs.reduce((a, r) => a + r.usd, 0);
+  const dirUsd = dirRecs.reduce((a, r) => a + r.usd, 0);
+  const perHour = (usd: number) => `~${formatUsd(usd)}/h`;
+  const modelRow = h("div", { class: "row", hidden: s.ttsEngine !== "gemini" },
+    h("span", {}, "Expressive model"),
+    segmented("Expressive model", GEMINI_MODELS.map(([id, label]) => [id, `${label} ${perHour(geminiHourly(id))}`] as [string, string]), s.ttsGeminiModel, (v) => save({ ttsGeminiModel: v })),
+  );
   const clearAudioBtn = h("button", {
     class: "btn",
     onclick: async () => {
@@ -95,14 +112,14 @@ export async function settingsView(root: HTMLElement) {
       ),
     );
 
-  const segmented = <T extends string>(name: string, options: [T, string][], current: T, onPick: (v: T) => void) => {
+  function segmented<T extends string>(name: string, options: [T, string][], current: T, onPick: (v: T) => void) {
     const wrap = h("div", { class: "segmented", role: "group", "aria-label": name });
     const render = (cur: T) =>
       wrap.replaceChildren(...options.map(([v, label]) =>
         h("button", { type: "button", "aria-pressed": String(v === cur), onclick: () => { onPick(v); render(v); } }, label)));
     render(current);
     return wrap;
-  };
+  }
 
   const spoiler = h("button", {
     class: "switch",
@@ -168,10 +185,23 @@ export async function settingsView(root: HTMLElement) {
             h("p", { class: "muted small" }, "Google Cloud console → APIs & Services: turn on Cloud Text-to-Speech API, then Credentials → Create API key, restricted to that API. About 20 hours a month free, then roughly $1.50 an hour. Kept on this phone, never in backups."),
           ),
           h("div", { class: "row" },
+            h("span", {}, "Reading style"),
+            segmented("Reading style", [["chirp", `Steady ${perHour(CHIRP_HOURLY)}`], ["gemini", "Expressive"]], s.ttsEngine, (v) => {
+              save({ ttsEngine: v });
+              modelRow.hidden = v !== "gemini";
+            }),
+          ),
+          modelRow,
+          h("div", { class: "row" },
             h("label", { for: "tts-voice" }, "Voice"),
             h("div", { class: "voice-pick" }, voiceSelect, previewBtn),
           ),
+          h("div", { class: "row" },
+            h("div", {}, h("div", {}, "This month"), h("div", { class: "muted small" }, `${hours.toFixed(1)} h read aloud · voice ${formatUsd(voiceUsd)}${dirRecs.length ? ` · directions ${formatUsd(dirUsd)}` : ""}`)),
+            h("div", { class: "strong" }, formatUsd(voiceUsd + dirUsd)),
+          ),
         ),
+        h("p", { class: "muted small" }, "Steady: Google Chirp voices, first ~20 hours a month free. Expressive: Claude writes a direction for every sentence (hushed, tense, amused…) and a Gemini voice performs it; needs the Generative Language API turned on for the same key, and saved audio takes about 170 MB an hour (oldest is cleared past 1.5 GB)."),
         h("div", { class: "button-row" }, clearAudioBtn),
       ),
 

@@ -595,3 +595,56 @@ test("read aloud without a key says where to add one", async ({ page }) => {
   await page.getByRole("button", { name: "Read aloud" }).click();
   await expect(page.getByText(/Google Text-to-Speech key in Settings/)).toBeVisible();
 });
+
+test("expressive reading: Claude directs every sentence, Gemini performs it, with pauses", async ({ page }) => {
+  const errors = watchErrors(page);
+  await page.addInitScript(() => {
+    type T = HTMLMediaElement & { _t?: number };
+    (window as unknown as { plays: number }).plays = 0;
+    HTMLMediaElement.prototype.play = function (this: T) {
+      (window as unknown as { plays: number }).plays++;
+      clearTimeout(this._t);
+      this._t = window.setTimeout(() => this.dispatchEvent(new Event("ended")), 300);
+      return Promise.resolve();
+    };
+    HTMLMediaElement.prototype.pause = function (this: T) { clearTimeout(this._t); };
+  });
+  const sent: { model: string; content: { text: string; annotations: { style: string }[] }[] }[] = [];
+  page.on("request", (r) => {
+    if (r.url().includes("/v1beta/interactions")) {
+      const b = JSON.parse(r.postData() ?? "{}");
+      sent.push({ model: b.model, content: b.input[0].content });
+    }
+  });
+  await page.goto("/#/settings");
+  await page.locator("#key").fill("sk-ant-test");
+  await page.locator("#key").press("Tab");
+  await page.locator("#tts-key").fill("AIza-test-key-000000000000000000");
+  await page.locator("#tts-key").press("Tab");
+  await page.getByRole("group", { name: "Reading style" }).getByRole("button", { name: /Expressive/ }).click();
+  await expect(page.getByRole("group", { name: "Expressive model" })).toBeVisible();
+  await expect(page.getByRole("group", { name: "Expressive model" })).toContainText(/Flash-Lite ~\d+¢\/h/);
+
+  await addSample(page);
+  const frame = await openBook(page);
+  await page.getByRole("button", { name: "Read aloud" }).click();
+  await expect(frame.locator(".tts-current")).toContainText("Maren Holt", { timeout: 15_000 });
+  await expect(frame.locator(".tts-current")).toContainText("She read it standing", { timeout: 15_000 });
+  await page.getByRole("button", { name: "Stop reading aloud" }).click();
+
+  // one request per passage, each sentence its own turn with its own direction
+  const maren = sent.find((s) => s.content[0].text.startsWith("Maren Holt"))!;
+  expect(maren.model).toBe("gemini-3.8-flash-lite-tts");
+  expect(maren.content.length).toBeGreaterThan(1);
+  expect(maren.content.map((c) => c.annotations[0].style)).toEqual(maren.content.map((_, i) => (i % 2 ? "hushed, tense" : "calm, even narration")));
+  // quiet after the heading and between paragraphs: more plays than clips
+  const plays = await page.evaluate(() => (window as unknown as { plays: number }).plays);
+  expect(plays).toBeGreaterThan(3);
+
+  await page.goto("/#/spending");
+  await expect(page.getByText("Read aloud · directions")).toBeVisible();
+  await expect(page.getByText("Read aloud · voice")).toBeVisible();
+  await page.goto("/#/settings");
+  await expect(page.getByText(/h read aloud · voice .* · directions/)).toBeVisible();
+  expect(errors).toEqual([]);
+});
