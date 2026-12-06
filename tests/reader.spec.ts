@@ -44,6 +44,35 @@ test("add a book, open it, reopen it after a reload", async ({ page }) => {
   expect(errors).toEqual([]);
 });
 
+test("tap and swipe turn pages", async ({ page }) => {
+  const errors = watchErrors(page);
+  await addSample(page);
+  await openBook(page);
+  const label = page.locator(".pos-label");
+  const box = (await page.locator(".stage").boundingBox())!;
+  const y = box.y + box.height / 2;
+
+  const before = await label.textContent();
+  await page.mouse.click(box.x + box.width * 0.9, y); // tap right edge
+  await expect(label).not.toHaveText(before!, { timeout: 5000 });
+
+  const after = await label.textContent();
+  await page.mouse.click(box.x + box.width * 0.1, y); // tap left edge
+  await expect(label).not.toHaveText(after!, { timeout: 5000 });
+  expect(errors).toEqual([]);
+});
+
+test("scripts inside a book never run", async ({ page }) => {
+  await page.goto("/");
+  await page.getByLabel("Choose EPUB files").setInputFiles(path.resolve("samples", "hostile.epub"));
+  await page.getByRole("button", { name: /Open Hostile Test Book/ }).click();
+  const frame = page.frameLocator(".viewer iframe").first();
+  await expect(frame.locator("body")).toContainText("Maren", { timeout: 20_000 });
+  await frame.locator("#jslink").click({ force: true }).catch(() => {});
+  await page.waitForTimeout(1000);
+  expect(await page.evaluate(() => (window as unknown as { HACKED?: string }).HACKED)).toBeUndefined();
+});
+
 test("ask a question and see its cost", async ({ page }) => {
   const errors = watchErrors(page);
   await page.goto("/#/settings");

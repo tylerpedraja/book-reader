@@ -30,6 +30,7 @@ const xhtml = (title, paras) => `<?xml version="1.0" encoding="utf-8"?>
 <html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops"><head><title>${esc(title)}</title></head>
 <body><h1>${esc(title)}</h1>${[...paras, ...paras.map((p) => p)].map((p) => `<p>${esc(p)}</p>`).join("\n")}</body></html>`;
 
+async function build(title, file, extra = "") {
 const zip = new JSZip();
 zip.file("mimetype", "application/epub+zip", { compression: "STORE" });
 zip.file("META-INF/container.xml", `<?xml version="1.0"?>
@@ -39,7 +40,7 @@ zip.file("OEBPS/content.opf", `<?xml version="1.0" encoding="utf-8"?>
 <package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="uid">
 <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
 <dc:identifier id="uid">urn:uuid:4b1d5a0e-0000-4000-8000-lighthouse01</dc:identifier>
-<dc:title>The Light at Gull Point</dc:title><dc:creator>Test Author</dc:creator><dc:language>en</dc:language>
+<dc:title>${title}</dc:title><dc:creator>Test Author</dc:creator><dc:language>en</dc:language>
 <meta property="dcterms:modified">2026-12-06T00:00:00Z</meta></metadata>
 <manifest><item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>
 ${chapters.map((_, i) => `<item id="c${i + 1}" href="ch${i + 1}.xhtml" media-type="application/xhtml+xml"/>`).join("\n")}</manifest>
@@ -47,8 +48,17 @@ ${chapters.map((_, i) => `<item id="c${i + 1}" href="ch${i + 1}.xhtml" media-typ
 zip.file("OEBPS/nav.xhtml", `<?xml version="1.0" encoding="utf-8"?>
 <!DOCTYPE html><html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops"><head><title>Contents</title></head>
 <body><nav epub:type="toc"><ol>${chapters.map(([t], i) => `<li><a href="ch${i + 1}.xhtml">${esc(t)}</a></li>`).join("")}</ol></nav></body></html>`);
-chapters.forEach(([t, p], i) => zip.file(`OEBPS/ch${i + 1}.xhtml`, xhtml(t, p)));
+chapters.forEach(([t, p], i) => zip.file(`OEBPS/ch${i + 1}.xhtml`, xhtml(t, p).replace("</body>", (i === 0 ? extra : "") + "</body>")));
 
 fs.mkdirSync("samples", { recursive: true });
-fs.writeFileSync("samples/lighthouse.epub", await zip.generateAsync({ type: "nodebuffer", mimeType: "application/epub+zip" }));
-console.log("wrote samples/lighthouse.epub");
+fs.writeFileSync(file, await zip.generateAsync({ type: "nodebuffer", mimeType: "application/epub+zip" }));
+console.log(`wrote ${file}`);
+}
+
+await build("The Light at Gull Point", "samples/lighthouse.epub");
+// Same story with page scripts that try to reach the app; tests check none of them run.
+await build("Hostile Test Book", "samples/hostile.epub", `
+<script>parent.HACKED = "script"</script>
+<img src="missing.png" onerror="parent.HACKED = 'onerror'" alt=""/>
+<svg xmlns="http://www.w3.org/2000/svg" onload="parent.HACKED = 'svg'"><script>parent.HACKED = "svg script"</script></svg>
+<p><a id="jslink" href="javascript:parent.HACKED = 'link'">link</a></p>`);

@@ -3,6 +3,8 @@ import { bookBytes, db, getSettings, saveSettings, type BookRec } from "../db";
 import { getChapters } from "../epub";
 import { ensureSummaries, type Position } from "../ai";
 import { createChat } from "./chat";
+import { sanitizeBookDoc } from "../sanitize";
+import { currentHinge, watchHinge } from "../fold";
 import { h, icon, toast } from "../ui";
 
 const THEMES = {
@@ -28,6 +30,7 @@ export async function readerView(root: HTMLElement, bookId: string) {
 
   const book = ePub(await bookBytes(bookRec));
   await book.ready;
+  (book.spine as unknown as { hooks: { content: { register(f: (d: Document) => void): void } } }).hooks.content.register(sanitizeBookDoc);
 
   const pos: Position = { chapterIndex: bookRec.chapterIndex ?? chapters[0]?.index ?? 0, fraction: bookRec.chapterFraction ?? 0 };
   const chapterFor = (spineIndex: number) => chapters.filter((c) => c.index <= spineIndex).pop();
@@ -35,7 +38,8 @@ export async function readerView(root: HTMLElement, bookId: string) {
   /* ---------- layout ---------- */
   const titleEl = h("div", { class: "reader-title" });
   const viewer = h("div", { class: "viewer" });
-  const stage = h("div", { class: "stage" }, viewer);
+  const spine = h("div", { class: "spine", "aria-hidden": "true" });
+  const stage = h("div", { class: "stage" }, viewer, spine);
   const slider = h("input", { type: "range", min: 0, max: 1000, value: 0, disabled: true, "aria-label": "Position in book", class: "slider" }) as HTMLInputElement;
   const posLabel = h("span", { class: "muted small pos-label" }, "");
   const selBar = h("div", { class: "sel-bar", hidden: true });
@@ -82,13 +86,44 @@ export async function readerView(root: HTMLElement, bookId: string) {
     flow: "paginated",
     spread: "auto",
     minSpreadWidth: 600, // two pages side by side when the phone is opened out
-    allowScriptedContent: false,
+    // Needed for taps, swipes and selection on iPhone; the book's own scripts are stripped (sanitize.ts).
+    allowScriptedContent: true,
   } as never);
   for (const [name, rules] of Object.entries(THEMES)) rendition.themes.register(name, rules);
   rendition.themes.select(settings.theme);
   rendition.themes.font("Literata, Georgia, serif");
   rendition.themes.fontSize(`${settings.fontSize}%`);
   rendition.hooks.content.register((contents: { addStylesheet: (u: string) => void }) => contents.addStylesheet(FONT_CSS));
+
+  /* ---------- book pose: one page each side of the hinge ---------- */
+  const SPINE_MARGIN = 28; // text margin either side of the hinge
+  function applyHinge() {
+    const hinge = currentHinge();
+    shell.classList.toggle("book", !!hinge);
+    let gap: number | undefined;
+    if (hinge) {
+      const st = stage.getBoundingClientRect();
+      const center = hinge.x + hinge.width / 2;
+      // Centre the two-page spread on the hinge so the gap between the pages sits on it.
+      const half = Math.max(0, Math.min(center - st.left, st.right - center) - 20);
+      Object.assign(viewer.style, { left: `${center - st.left - half}px`, width: `${half * 2}px`, right: "auto" });
+      Object.assign(spine.style, { left: `${hinge.x - st.left - SPINE_MARGIN}px`, width: `${hinge.width + SPINE_MARGIN * 2}px` });
+      shell.style.setProperty("--hinge-x", `${hinge.x}px`);
+      shell.style.setProperty("--right-w", `${innerWidth - hinge.x - hinge.width}px`);
+      gap = hinge.width + SPINE_MARGIN * 2;
+    } else {
+      viewer.style.left = viewer.style.width = viewer.style.right = "";
+    }
+    const r = rendition as unknown as { settings: { gap?: number }; manager?: { settings: { gap?: number } }; spread(s: string, min?: number): void; resize(): void };
+    if (r.settings.gap === gap && shell.dataset.hinge === String(!!hinge)) return;
+    shell.dataset.hinge = String(!!hinge);
+    r.settings.gap = gap;
+    if (r.manager) r.manager.settings.gap = gap;
+    r.spread(hinge ? "always" : "auto", 600);
+    if (r.manager) try { r.resize(); } catch { /* not shown yet */ }
+  }
+  applyHinge();
+  const stopHinge = watchHinge(() => requestAnimationFrame(applyHinge));
 
   if (bookRec.locations) book.locations.load(bookRec.locations);
   await rendition.display(bookRec.cfi || undefined);
@@ -268,6 +303,7 @@ export async function readerView(root: HTMLElement, bookId: string) {
 
   return () => {
     window.removeEventListener("keydown", onKey);
+    stopHinge();
     ro.disconnect();
     clearTimeout(saveTimer);
     book.destroy();

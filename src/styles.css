@@ -256,6 +256,24 @@ a { color: var(--accent); }
   .sel-bar { bottom: calc(var(--safe-bottom) + 80px); }
 }
 
+/* ---------- book pose: Duo bent open, one page each side of the hinge (set by fold.ts) ---------- */
+.spine { display: none; }
+.reader.book .spine {
+  display: block; position: absolute; top: 0; bottom: 0; pointer-events: none; z-index: 5;
+  background: linear-gradient(90deg, transparent, rgba(40, 30, 20, 0.05) 40%, rgba(40, 30, 20, 0.13) 50%, rgba(40, 30, 20, 0.05) 60%, transparent);
+}
+:root[data-theme="dark"] .reader.book .spine {
+  background: linear-gradient(90deg, transparent, rgba(0, 0, 0, 0.18) 40%, rgba(0, 0, 0, 0.4) 50%, rgba(0, 0, 0, 0.18) 60%, transparent);
+}
+.reader.book .viewer { inset: 16px auto 0 auto; }
+/* keep the controls off the hinge: title on the left page, buttons on the right */
+.reader.book .reader-title { flex: 0 1 auto; max-width: calc(var(--hinge-x) - 72px); text-align: left; padding-left: 4px; }
+.reader.book .bar.top .aa { margin-left: auto; }
+.reader.book .progress { flex: 0 1 auto; width: calc(var(--hinge-x) - 48px); }
+.reader.book .sel-bar { left: calc(var(--hinge-x) / 2); }
+/* the chat drawer covers exactly the right-hand page */
+.reader.book .chat { width: var(--right-w); max-width: none; }
+
 /* short screens (folded and turned sideways): slimmer bars */
 @media (max-height: 700px) {
   .bar.top { padding-top: calc(var(--safe-top) + 0px); padding-bottom: 0; }
