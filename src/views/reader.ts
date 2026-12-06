@@ -94,7 +94,9 @@ export async function readerView(root: HTMLElement, bookId: string) {
   const selBar = h("div", { class: "sel-bar", hidden: true });
   const popover = h("div", { class: "popover", hidden: true });
 
-  const shell = h("div", { class: "reader" });
+  let startImmersive = false;
+  try { startImmersive = localStorage.getItem("reader.immersive") === "1"; } catch { /* private mode */ }
+  const shell = h("div", { class: `reader${startImmersive ? " immersive" : ""}` });
   const chat = await createChat({
     book: bookRec,
     chapters,
@@ -278,7 +280,16 @@ export async function readerView(root: HTMLElement, bookId: string) {
   const next = () => rendition.next();
   const prev = () => rendition.prev();
 
-  // Taps: left third back, right third forward, middle closes overlays.
+  // Full-page reading: a tap in the middle hides the title and progress bars;
+  // a tap at the very top or bottom of the page brings them back.
+  const setImmersive = (on: boolean) => {
+    if (shell.classList.contains("immersive") === on) return;
+    shell.classList.toggle("immersive", on);
+    try { localStorage.setItem("reader.immersive", on ? "1" : ""); } catch { /* private mode */ }
+    requestAnimationFrame(() => (rendition as unknown as { resize(): void }).resize());
+  };
+
+  // Taps: left third back, right third forward, middle shows/hides the bars, and closes overlays.
   rendition.on("click", (e: MouseEvent) => {
     const target = e.target as Element | null;
     if (target?.closest?.("a")) return;
@@ -290,8 +301,13 @@ export async function readerView(root: HTMLElement, bookId: string) {
     const x = (frame?.getBoundingClientRect().left ?? 0) + e.clientX;
     const r = stage.getBoundingClientRect();
     const rel = (x - r.left) / r.width;
-    if (rel < 0.3) prev();
+    const y = (frame?.getBoundingClientRect().top ?? 0) + e.clientY;
+    const relY = (y - r.top) / r.height;
+    const immersive = shell.classList.contains("immersive");
+    if (immersive && (relY < 0.12 || relY > 0.88)) setImmersive(false);
+    else if (rel < 0.3) prev();
     else if (rel > 0.7) next();
+    else setImmersive(!immersive);
   });
 
   // Swipes inside the page

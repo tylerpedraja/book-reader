@@ -381,3 +381,7 @@ a { color: var(--accent); }
   vertical-align: 2px; line-height: 1; cursor: pointer;
 }
 .cite:active { background: var(--accent); color: var(--accent-ink); }
+
+/* full-page reading: bars hidden, the page takes the whole screen */
+.reader.immersive .bar.top, .reader.immersive .bar.bottom, .reader.immersive .ask-tab { display: none; }
+.reader.immersive .viewer { top: calc(var(--safe-top) + 14px); bottom: calc(var(--safe-bottom) + 10px); }

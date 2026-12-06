@@ -485,3 +485,36 @@ test("the ⋯ menu marks a book read (green check) and deletes it", async ({ pag
   await expect(page.getByRole("button", { name: /Open The Light at Gull Point/ })).toHaveCount(0);
   expect(errors).toEqual([]);
 });
+
+test("tap the middle for a full-screen page; tap the top or bottom to bring the bars back", async ({ page }) => {
+  const errors = watchErrors(page);
+  await addSample(page);
+  await openBook(page);
+  const iframe = page.locator(".viewer iframe").first();
+  const tapAt = async (fx: number, fy: number) => {
+    const s = (await page.locator(".stage").boundingBox())!;
+    const f = (await iframe.boundingBox())!;
+    const x = s.x + s.width * fx - f.x, y = s.y + s.height * fy - f.y;
+    await iframe.evaluate((fr: HTMLIFrameElement, [x, y]) => {
+      const doc = fr.contentDocument!;
+      (doc.elementFromPoint(x, y) ?? doc.body).dispatchEvent(new MouseEvent("click", { clientX: x, clientY: y, bubbles: true, view: fr.contentWindow }));
+    }, [x, y] as const);
+  };
+  const label = page.locator(".pos-label");
+  const cfi = await label.getAttribute("data-cfi");
+  const h0 = (await page.locator(".viewer").boundingBox())!.height;
+  await tapAt(0.5, 0.5);
+  await expect(page.locator(".bar.top")).toBeHidden();
+  await expect(page.locator(".bar.bottom")).toBeHidden();
+  await expect.poll(async () => (await page.locator(".viewer").boundingBox())!.height).toBeGreaterThan(h0 + 40);
+  await page.waitForTimeout(300);
+  await tapAt(0.5, 0.95); // the very bottom
+  await expect(page.locator(".bar.bottom")).toBeVisible();
+  await expect(label).toHaveAttribute("data-cfi", cfi!); // no page turned
+  await tapAt(0.5, 0.5);
+  await expect(page.locator(".bar.top")).toBeHidden();
+  await page.waitForTimeout(300);
+  await tapAt(0.5, 0.04); // the very top
+  await expect(page.locator(".bar.top")).toBeVisible();
+  expect(errors).toEqual([]);
+});
