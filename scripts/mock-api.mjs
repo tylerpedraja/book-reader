@@ -14,6 +14,7 @@ http.createServer((req, res) => {
   let body = "";
   req.on("data", (c) => (body += c));
   req.on("end", async () => {
+    if (req.url.startsWith("/v1/text:synthesize")) return synthesize(req, res, body);
     if (!req.url.startsWith("/v1/messages")) return res.writeHead(404, cors).end();
     const p = JSON.parse(body || "{}");
     if (req.headers["x-api-key"] === "bad") {
@@ -43,3 +44,25 @@ http.createServer((req, res) => {
     console.log(new Date().toISOString().slice(11, 19), p.model, isSummary ? "summary" : "question", `${inputTokens} in`);
   });
 }).listen(PORT, () => console.log(`mock Anthropic API on http://localhost:${PORT}`));
+
+
+// Stand-in for Google Text-to-Speech: a quiet tone, 25 ms per character (capped), as WAV.
+let ttsCalls = 0;
+function synthesize(req, res, body) {
+  ttsCalls++;
+  const p = JSON.parse(body || "{}");
+  if (req.headers["x-goog-api-key"] === "bad") {
+    res.writeHead(400, { ...cors, "content-type": "application/json" });
+    return res.end(JSON.stringify({ error: { code: 400, message: "API key not valid. Please pass a valid API key." } }));
+  }
+  const text = p.input?.text ?? "";
+  const rate = 8000, secs = Math.min(1.2, Math.max(0.3, text.length * 0.0025));
+  const n = Math.floor(rate * secs);
+  const buf = Buffer.alloc(44 + n * 2);
+  buf.write("RIFF", 0); buf.writeUInt32LE(36 + n * 2, 4); buf.write("WAVE", 8); buf.write("fmt ", 12);
+  buf.writeUInt32LE(16, 16); buf.writeUInt16LE(1, 20); buf.writeUInt16LE(1, 22); buf.writeUInt32LE(rate, 24);
+  buf.writeUInt32LE(rate * 2, 28); buf.writeUInt16LE(2, 32); buf.writeUInt16LE(16, 34); buf.write("data", 36); buf.writeUInt32LE(n * 2, 40);
+  for (let i = 0; i < n; i++) buf.writeInt16LE(Math.round(800 * Math.sin((2 * Math.PI * 440 * i) / rate)), 44 + i * 2);
+  res.writeHead(200, { ...cors, "content-type": "application/json" });
+  res.end(JSON.stringify({ audioContent: buf.toString("base64") }));
+}

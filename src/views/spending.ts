@@ -30,6 +30,8 @@ export async function spendingView(root: HTMLElement) {
   const questions = month.filter((r) => r.kind === "question");
   const byModel = group(questions, (r) => modelLabel(r.model));
   const summaries = month.filter((r) => r.kind === "summary");
+  const audio = month.filter((r) => r.kind === "audio");
+  const audioChars = audio.reduce((a, r) => a + r.inputTokens, 0);
   const byBook = [...group(month, (r) => r.bookTitle)].sort((a, b) => sum(b[1]) - sum(a[1]));
 
   const details = h("div", { class: "card list", hidden: true });
@@ -38,8 +40,8 @@ export async function spendingView(root: HTMLElement) {
       ...(all.length
         ? all.slice(0, 200).map((r) =>
             row(
-              `${r.kind === "summary" ? "Chapter summary" : "Question"} · ${modelLabel(r.model)}${r.estimatedPrice ? " (est.)" : ""}`,
-              `${new Date(r.ts).toLocaleString(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })} · ${r.bookTitle} · ${r.inputTokens.toLocaleString()} in / ${r.outputTokens.toLocaleString()} out`,
+              r.kind === "audio" ? "Read aloud" : `${r.kind === "summary" ? "Chapter summary" : "Question"} · ${modelLabel(r.model)}${r.estimatedPrice ? " (est.)" : ""}`,
+              `${new Date(r.ts).toLocaleString(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })} · ${r.bookTitle} · ${r.kind === "audio" ? `${r.inputTokens.toLocaleString()} characters` : `${r.inputTokens.toLocaleString()} in / ${r.outputTokens.toLocaleString()} out`}`,
               r.usd,
             ))
         : [h("p", { class: "muted small pad" }, "Nothing spent yet.")]),
@@ -69,6 +71,7 @@ export async function spendingView(root: HTMLElement) {
         h("div", { class: "card list" },
           [...byModel].map(([m, rs]) => row(`Questions · ${m}`, `${rs.length} question${rs.length === 1 ? "" : "s"} · avg ${formatUsd(sum(rs) / rs.length)}`, sum(rs))),
           row("Chapter summaries", `${summaries.length} chapter${summaries.length === 1 ? "" : "s"} · made once, kept`, sum(summaries)),
+          audio.length > 0 && row("Read aloud", `about ${(audioChars / 50_000).toFixed(1)} h · ${Math.round(audioChars / 10_000)}% of the free million characters`, sum(audio)),
         ),
       ),
       byBook.length > 0 &&

@@ -13,7 +13,7 @@ function b64ToBytes(s: string): ArrayBuffer {
   return bytes.buffer;
 }
 
-/** Everything except the API key, as one JSON file. */
+/** Everything except the API keys and saved read-aloud audio, as one JSON file. */
 export async function makeBackup(): Promise<File> {
   const d = await db();
   const books = await Promise.all(
@@ -26,7 +26,7 @@ export async function makeBackup(): Promise<File> {
       };
     }),
   );
-  const { apiKey: _omit, ...settings } = await getSettings();
+  const { apiKey: _omit, ttsKey: _omit2, ...settings } = await getSettings();
   const data = {
     app: "reader",
     version: 1,
@@ -77,6 +77,6 @@ export async function restoreBackup(file: File) {
   for (const c of data.chats ?? []) await tx.objectStore("chats").put(c);
   for (const s of data.spend ?? []) await tx.objectStore("spend").put(s);
   await tx.done;
-  if (data.settings) await saveSettings({ ...data.settings, apiKey: (await getSettings()).apiKey });
+  if (data.settings) { const cur = await getSettings(); await saveSettings({ ...data.settings, apiKey: cur.apiKey, ttsKey: cur.ttsKey }); }
   return (data.books ?? []).length as number;
 }

@@ -385,3 +385,19 @@ a { color: var(--accent); }
 /* full-page reading: bars hidden, the page takes the whole screen */
 .reader.immersive .bar.top, .reader.immersive .bar.bottom, .reader.immersive .ask-tab { display: none; }
 .reader.immersive .viewer { top: calc(var(--safe-top) + 14px); bottom: calc(var(--safe-bottom) + 10px); }
+
+/* read aloud: a slim player between the page and the progress bar */
+.listen-bar {
+  display: flex; align-items: center; justify-content: center; gap: 6px; flex-shrink: 0;
+  margin: 4px auto 6px; padding: 2px 8px; border-radius: 22px; background: var(--surface);
+  border: 1px solid var(--line2); box-shadow: 0 2px 10px var(--shadow); z-index: 30;
+}
+.listen-bar[hidden], .listen-bar [hidden] { display: none; }
+.reader.immersive .listen-bar { margin-bottom: calc(var(--safe-bottom) + 6px); }
+.listen-play { width: 48px; height: 48px; border-radius: 50%; background: var(--accent); color: var(--accent-ink); }
+.listen-play.loading { animation: listen-pulse 1s ease-in-out infinite; }
+@keyframes listen-pulse { 50% { opacity: 0.55; } }
+.listen-rate { font-size: 14px; font-weight: 600; min-width: 48px; font-variant-numeric: tabular-nums; }
+.listen-btn[aria-pressed="true"] { color: var(--accent); background: var(--accent-soft); }
+.voice-pick { display: flex; align-items: center; gap: 6px; }
+.voice-pick select { font: inherit; font-size: 15px; padding: 6px 8px; border-radius: 10px; border: 1px solid var(--line); background: var(--surface); color: var(--text); max-width: 200px; }

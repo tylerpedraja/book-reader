@@ -518,3 +518,68 @@ test("tap the middle for a full-screen page; tap the top or bottom to bring the 
   await expect(page.locator(".bar.top")).toBeVisible();
   expect(errors).toEqual([]);
 });
+
+test("read aloud: plays paragraph by paragraph, follows along, and keeps the audio", async ({ page }) => {
+  const errors = watchErrors(page);
+  // Test browsers here can't play sound: stand in for the speaker, each clip "plays" for 1 s.
+  await page.addInitScript(() => {
+    type T = HTMLMediaElement & { _t?: number };
+    HTMLMediaElement.prototype.play = function (this: T) {
+      clearTimeout(this._t);
+      this._t = window.setTimeout(() => this.dispatchEvent(new Event("ended")), 1000);
+      return Promise.resolve();
+    };
+    HTMLMediaElement.prototype.pause = function (this: T) { clearTimeout(this._t); };
+  });
+  const asked: string[] = [];
+  page.on("request", (r) => { if (r.url().includes("text:synthesize")) asked.push(JSON.parse(r.postData() ?? "{}").input?.text ?? ""); });
+  await page.goto("/#/settings");
+  await page.locator("#tts-key").fill("AIza-test-key-000000000000000000");
+  await page.locator("#tts-key").press("Tab");
+  await expect(page.getByText("Read-aloud key saved on this phone")).toBeVisible();
+  await addSample(page);
+  const frame = await openBook(page);
+
+  await page.getByRole("button", { name: "Read aloud" }).click();
+  const bar = page.getByRole("group", { name: "Reading aloud" });
+  await expect(bar).toBeVisible();
+  await expect(bar.getByRole("button", { name: "Back to the voice" })).toBeHidden();
+  await expect(frame.locator(".tts-current")).toHaveText("The Keeper", { timeout: 10_000 });
+  // the voice moves on by itself, and the page lights up what it's reading
+  await expect(frame.locator(".tts-current")).toContainText("Maren Holt", { timeout: 15_000 });
+
+  await bar.getByRole("button", { name: "Next paragraph" }).click();
+  await expect(frame.locator(".tts-current")).toContainText("She read it standing", { timeout: 10_000 });
+  await bar.getByRole("button", { name: "Reading speed" }).click();
+  await expect(bar.getByRole("button", { name: "Reading speed" })).toHaveText("1.15×");
+
+  await bar.getByRole("button", { name: "Stop reading aloud" }).click();
+  await expect(bar).toBeHidden();
+  await expect(frame.locator(".tts-current")).toHaveCount(0);
+
+  // nothing is ever made twice: played and made-ahead paragraphs come from the phone
+  const before = asked.length;
+  await page.getByRole("button", { name: "Read aloud" }).click();
+  await expect(frame.locator(".tts-current")).toHaveText("The Keeper", { timeout: 10_000 });
+  await page.waitForTimeout(500);
+  expect(new Set(asked).size).toBe(asked.length);
+  expect(asked.slice(before)).not.toContain("The Keeper");
+  // the page turns by itself when the voice reaches the next one
+  const label = page.locator(".pos-label");
+  const firstPage = await label.getAttribute("data-cfi");
+  await expect(frame.locator(".tts-current")).toContainText("Skip ahead", { timeout: 20_000 });
+  if (test.info().project.name === "iphone") await expect(label).not.toHaveAttribute("data-cfi", firstPage!);
+  await expect(frame.locator(".tts-current")).toBeInViewport();
+  await page.getByRole("button", { name: "Stop reading aloud" }).click();
+
+  await page.goto("/#/spending");
+  await expect(page.getByText("Read aloud").first()).toBeVisible();
+  expect(errors).toEqual([]);
+});
+
+test("read aloud without a key says where to add one", async ({ page }) => {
+  await addSample(page);
+  await openBook(page);
+  await page.getByRole("button", { name: "Read aloud" }).click();
+  await expect(page.getByText(/Google Text-to-Speech key in Settings/)).toBeVisible();
+});

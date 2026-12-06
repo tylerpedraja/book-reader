@@ -1,5 +1,8 @@
 import ePub, { type Rendition } from "epubjs";
-import { bookBytes, db, getSettings, saveSettings, type BookRec } from "../db";
+import { bookBytes, coverBlob, db, getSettings, saveSettings, type BookRec } from "../db";
+import { formatUsd, totals } from "../cost";
+import { createNarrator, type Chunk } from "../narrator";
+import { blockElements } from "../tts";
 import { getChapters } from "../epub";
 import { ensureSummaries, type Position } from "../ai";
 import { createChat } from "./chat";
@@ -235,11 +238,13 @@ export async function readerView(root: HTMLElement, bookId: string) {
     const doc = (rendition.getContents() as unknown as { document: Document }[])[0]?.document;
     if (clearSelection && !doc?.documentElement.dataset.selecting) clearSelection();
   });
+  let lastLoc: { start: { cfi: string; index: number }; end: { cfi: string; index: number } } | undefined;
   rendition.on("relocated", (loc: {
     start: { cfi: string; index: number; displayed: { page: number; total: number } };
     end: { index: number; displayed: { page: number; total: number } };
   }) => {
     selBar.hidden = true;
+    lastLoc = loc as unknown as typeof lastLoc;
     pos.chapterIndex = loc.end.index;
     pos.title = chapterTitleAt(loc.start.index, loc.end.index === loc.start.index ? (loc.end as { cfi?: string }).cfi : undefined);
     pos.fraction = loc.end.displayed.total ? loc.end.displayed.page / loc.end.displayed.total : 0;
@@ -277,8 +282,184 @@ export async function readerView(root: HTMLElement, bookId: string) {
   }
 
   /* ---------- page turning ---------- */
-  const next = () => rendition.next();
-  const prev = () => rendition.prev();
+  const next = () => { listen.userMoved(); return rendition.next(); };
+  const prev = () => { listen.userMoved(); return rendition.prev(); };
+
+  /* ---------- read aloud ---------- */
+  const listen = setupListen();
+  aaBtn.before(listen.btn);
+  stage.after(listen.bar);
+  function setupListen() {
+    type Loaded = { sectionIndex: number; document: Document; cfiFromNode(n: Node): string; cfiFromRange(r: Range): string };
+    const loaded = (section: number) => (rendition.getContents() as unknown as Loaded[]).find((c) => c.sectionIndex === section);
+    let following = true;   // the page keeps up with the voice until you turn pages yourself
+    let ourMove = false;
+    let lastTurn = 0;
+    let marked: Element | null = null;
+    let current: Chunk | undefined;
+    let spendOk = false;    // asked once per listening session
+
+    const playBtn = h("button", { class: "icon-btn listen-play", "aria-label": "Pause", onclick: () => narrator.toggle() }, icon("pause", 22));
+    const rateBtn = h("button", { class: "icon-btn listen-rate", "aria-label": "Reading speed", onclick: () => cycleRate() }, `${settings.ttsRate}×`);
+    const locateBtn = h("button", { class: "icon-btn listen-locate", "aria-label": "Back to the voice", hidden: true, onclick: () => { following = true; locateBtn.hidden = true; if (current) follow(current, 0, true); } }, icon("locate", 20));
+    const bar = h("div", { class: "listen-bar", hidden: true, role: "group", "aria-label": "Reading aloud" },
+      h("button", { class: "icon-btn", "aria-label": "Previous paragraph", onclick: () => narrator.skip(-1) }, icon("skipBack", 20)),
+      playBtn,
+      h("button", { class: "icon-btn", "aria-label": "Next paragraph", onclick: () => narrator.skip(1) }, icon("skipFwd", 20)),
+      rateBtn,
+      locateBtn,
+      h("button", { class: "icon-btn", "aria-label": "Stop reading aloud", onclick: () => narrator.stop() }, icon("close", 18)),
+    );
+    const btn = h("button", { class: "icon-btn listen-btn", "aria-label": "Read aloud", "aria-pressed": "false", onclick: () => startHere() }, icon("headphones"));
+
+    const RATES = [0.8, 1, 1.15, 1.3, 1.5, 1.75, 2];
+    function cycleRate() {
+      const r = RATES[(RATES.indexOf(settings.ttsRate) + 1) % RATES.length] ?? 1;
+      settings.ttsRate = r;
+      narrator.setRate(r);
+      rateBtn.textContent = `${r}×`;
+      saveSettings({ ttsRate: r });
+    }
+
+    const narrator = createNarrator({
+      book, bookRec, rate: settings.ttsRate,
+      onChunk: (c) => {
+        current = c;
+        follow(c, 0, true);
+        if ("mediaSession" in navigator) {
+          const art = coverBlob(bookRec);
+          navigator.mediaSession.metadata = new MediaMetadata({
+            title: pos.title ?? chapterFor(c.section)?.title ?? bookRec.title,
+            artist: bookRec.author,
+            album: bookRec.title,
+            ...(art ? { artwork: [{ src: coverUrl ||= URL.createObjectURL(art), type: art.type }] } : {}),
+          });
+        }
+      },
+      onProgress: (c, f) => follow(c, f, false),
+      onState: (st) => {
+        bar.hidden = st === "idle";
+        shell.classList.toggle("listening", st !== "idle");
+        btn.setAttribute("aria-pressed", String(st !== "idle"));
+        playBtn.replaceChildren(icon(st === "playing" || st === "loading" ? "pause" : "play", 22));
+        playBtn.setAttribute("aria-label", st === "paused" ? "Play" : "Pause");
+        playBtn.classList.toggle("loading", st === "loading");
+        if ("mediaSession" in navigator) navigator.mediaSession.playbackState = st === "playing" ? "playing" : st === "paused" ? "paused" : "none";
+        if (st === "idle") { unmark(); current = undefined; spendOk = false; }
+      },
+      onError: (m) => toast(m, 6000),
+      beforeSpend: async (usd) => {
+        if (usd === 0 || spendOk) return true;
+        const t = await totals();
+        const s = await getSettings();
+        if (t.week + usd <= s.weeklyLimit && t.month + usd <= s.monthlyLimit) return true;
+        const over = t.month + usd > s.monthlyLimit ? `this month (${formatUsd(t.month)} of ${formatUsd(s.monthlyLimit)})` : `this week (${formatUsd(t.week)} of ${formatUsd(s.weeklyLimit)})`;
+        spendOk = confirm(`Reading aloud is past your spending limit ${over}. It's about $1.50 an hour beyond Google's free allowance. Keep going?`);
+        return spendOk;
+      },
+    });
+    let coverUrl = "";
+    if ("mediaSession" in navigator) {
+      const ms = navigator.mediaSession;
+      const set = (a: MediaSessionAction, f: () => void) => { try { ms.setActionHandler(a, f); } catch { /* not supported */ } };
+      set("play", () => narrator.toggle());
+      set("pause", () => narrator.toggle());
+      set("nexttrack", () => narrator.skip(1));
+      set("previoustrack", () => narrator.skip(-1));
+    }
+
+    function unmark() { marked?.classList.remove("tts-current"); marked = null; }
+
+    /** Where a character in a paragraph is, as a point in the book. */
+    function rangeAt(el: Element, offset: number): Range {
+      const doc = el.ownerDocument;
+      const walker = doc.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+      let seen = 0, last: Text | null = null;
+      for (let n = walker.nextNode() as Text | null; n; n = walker.nextNode() as Text | null) {
+        // count like blockText does: runs of spaces are one
+        const len = n.data.replace(/\s+/g, " ").length;
+        last = n;
+        if (seen + len > offset) {
+          const r = doc.createRange();
+          const at = Math.min(n.data.length, Math.max(0, offset - seen));
+          r.setStart(n, at); r.setEnd(n, at);
+          return r;
+        }
+        seen += len;
+      }
+      const r = doc.createRange();
+      if (last) { r.setStart(last, last.data.length); r.setEnd(last, last.data.length); } else r.selectNodeContents(el);
+      return r;
+    }
+
+    const move = async (to: string) => {
+      ourMove = true;
+      try { await rendition.display(to); } finally { ourMove = false; }
+    };
+
+    /** Light up the paragraph being read and keep it on screen. */
+    async function follow(c: Chunk, frac: number, start: boolean) {
+      if (!following) return;
+      if (!start && Date.now() - lastTurn < 700) return;
+      let page = loaded(c.section);
+      if (!page && start) {
+        await move(book.spine.get(c.section).href);
+        page = loaded(c.section);
+      }
+      if (!page) return;
+      const el = blockElements(page.document)[c.block];
+      if (!el) return;
+      if (marked !== el) { unmark(); el.classList.add("tts-current"); marked = el; }
+      if (!lastLoc || !CFI) return;
+      let cfi: string;
+      try { cfi = page.cfiFromRange(rangeAt(el, c.offset + Math.floor(frac * c.text.length))); } catch { return; }
+      const cmp = new CFI();
+      const onPage = lastLoc.start.index === c.section && lastLoc.end.index === c.section
+        ? cmp.compare(cfi, lastLoc.start.cfi) >= 0 && cmp.compare(cfi, lastLoc.end.cfi) <= 0
+        : lastLoc.start.index <= c.section && c.section <= lastLoc.end.index;
+      if (onPage) return;
+      lastTurn = Date.now();
+      // just past the end of this page: turn it; anywhere else: go there
+      if (!start && lastLoc.end.index === c.section && cmp.compare(cfi, lastLoc.end.cfi) > 0) {
+        ourMove = true;
+        try { await rendition.next(); } finally { ourMove = false; }
+      } else await move(cfi);
+    }
+
+    /** Start reading at the paragraph at the top of this page. */
+    async function startHere() {
+      if (narrator.state() !== "idle") return narrator.toggle();
+      const s = await getSettings();
+      if (!s.ttsKey) {
+        toast("Add a Google Text-to-Speech key in Settings → Read aloud.", 5000);
+        return;
+      }
+      following = true;
+      locateBtn.hidden = true;
+      const section = lastLoc?.start.index ?? pos.chapterIndex;
+      let block = 0;
+      const page = loaded(section);
+      if (page && lastLoc && CFI) {
+        const cmp = new CFI();
+        blockElements(page.document).forEach((el, i) => {
+          try { if (cmp.compare(page.cfiFromNode(el), lastLoc!.start.cfi) <= 0) block = i; } catch { /* skip */ }
+        });
+      }
+      await narrator.start(section, block);
+    }
+
+    onEveryPage(() => { if (current && following) requestAnimationFrame(() => follow(current!, 0, false)); });
+
+    return {
+      bar, btn,
+      stop: () => narrator.stop(),
+      userMoved() {
+        if (ourMove || narrator.state() === "idle") return;
+        following = false;
+        locateBtn.hidden = false;
+      },
+    };
+  }
 
   // Full-page reading: a tap in the middle hides the title and progress bars;
   // a tap at the very top or bottom of the page brings them back.
@@ -561,6 +742,7 @@ export async function readerView(root: HTMLElement, bookId: string) {
   ro.observe(stage);
 
   return () => {
+    listen.stop();
     window.removeEventListener("keydown", onKey);
     stopHinge();
     ro.disconnect();

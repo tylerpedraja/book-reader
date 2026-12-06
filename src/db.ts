@@ -78,7 +78,7 @@ export interface SpendRec {
   ts: number;
   bookId: string;
   bookTitle: string;
-  kind: "question" | "summary";
+  kind: "question" | "summary" | "audio"; // audio: inputTokens holds the characters read aloud
   model: string;
   inputTokens: number;
   outputTokens: number;
@@ -95,20 +95,34 @@ interface Schema extends DBSchema {
   chats: { key: number; value: ChatRec; indexes: { byBook: string } };
   spend: { key: number; value: SpendRec; indexes: { byTs: number } };
   kv: { key: string; value: unknown };
+  audio: { key: string; value: AudioRec; indexes: { byBook: string } };
+}
+
+/** A clip of read-aloud audio, kept so replaying a passage costs nothing. */
+export interface AudioRec {
+  key: string;      // book | voice | text hash
+  bookId: string;
+  bytes: ArrayBuffer;
+  type: string;     // audio/mpeg
+  chars: number;
+  ts: number;
 }
 
 let dbp: Promise<IDBPDatabase<Schema>> | null = null;
 
 export function db() {
   if (!dbp) {
-    dbp = openDB<Schema>("reader", 1, {
-      upgrade(d) {
-        d.createObjectStore("books", { keyPath: "id" });
-        d.createObjectStore("chapters", { keyPath: ["bookId", "index"] }).createIndex("byBook", "bookId");
-        d.createObjectStore("summaries", { keyPath: ["bookId", "index"] }).createIndex("byBook", "bookId");
-        d.createObjectStore("chats", { keyPath: "id", autoIncrement: true }).createIndex("byBook", "bookId");
-        d.createObjectStore("spend", { keyPath: "id", autoIncrement: true }).createIndex("byTs", "ts");
-        d.createObjectStore("kv");
+    dbp = openDB<Schema>("reader", 2, {
+      upgrade(d, oldVersion) {
+        if (oldVersion < 1) {
+          d.createObjectStore("books", { keyPath: "id" });
+          d.createObjectStore("chapters", { keyPath: ["bookId", "index"] }).createIndex("byBook", "bookId");
+          d.createObjectStore("summaries", { keyPath: ["bookId", "index"] }).createIndex("byBook", "bookId");
+          d.createObjectStore("chats", { keyPath: "id", autoIncrement: true }).createIndex("byBook", "bookId");
+          d.createObjectStore("spend", { keyPath: "id", autoIncrement: true }).createIndex("byTs", "ts");
+          d.createObjectStore("kv");
+        }
+        if (oldVersion < 2) d.createObjectStore("audio", { keyPath: "key" }).createIndex("byBook", "bookId");
       },
     });
   }
@@ -117,9 +131,9 @@ export function db() {
 
 export async function deleteBook(id: string) {
   const d = await db();
-  const tx = d.transaction(["books", "chapters", "summaries", "chats"], "readwrite");
+  const tx = d.transaction(["books", "chapters", "summaries", "chats", "audio"], "readwrite");
   await tx.objectStore("books").delete(id);
-  for (const store of ["chapters", "summaries", "chats"] as const) {
+  for (const store of ["chapters", "summaries", "chats", "audio"] as const) {
     const s = tx.objectStore(store);
     for (const key of await s.index("byBook").getAllKeys(id)) await s.delete(key as never);
   }
@@ -140,6 +154,9 @@ export interface Settings {
   fontSize: number;      // percent
   pageLayout: "auto" | "single" | "double"; // Auto: two pages when the screen is wide enough
   uniformStyle: boolean; // override each book's fonts, sizes and spacing so all books look alike
+  ttsKey: string;        // Google Cloud Text-to-Speech API key, for reading aloud
+  ttsVoice: string;      // a Chirp 3 HD voice name
+  ttsRate: number;       // playback speed
   lastBackup?: number;
 }
 
@@ -153,6 +170,9 @@ export const DEFAULT_SETTINGS: Settings = {
   theme: "paper",
   fontSize: 100,
   uniformStyle: true,
+  ttsKey: "",
+  ttsVoice: "en-US-Chirp3-HD-Charon",
+  ttsRate: 1,
   pageLayout: "auto",
 };
 

@@ -18,7 +18,7 @@ function read(): LogEntry[] {
 }
 
 /** Never let an API key reach the log. */
-const scrub = (s: string) => s.replace(/sk-ant-[\w-]+/g, "sk-ant-…");
+const scrub = (s: string) => s.replace(/sk-ant-[\w-]+/g, "sk-ant-…").replace(/AIza[\w-]{20,}/g, "AIza…");
 
 function describe(x: unknown): string {
   if (x instanceof Error) return `${x.name}: ${x.message}${x.stack ? `\n${x.stack.split("\n").slice(0, 6).join("\n")}` : ""}`;

@@ -1,0 +1,214 @@
+// The read-aloud player: walks the book paragraph by paragraph, keeps a few minutes of audio
+// made ahead, and plays it through one <audio> element (so it keeps going with the screen locked).
+import type { Book } from "epubjs";
+import type { BookRec } from "./db";
+import { blockElements, blockText, clip, splitForSpeech, StoppedError, type Clip } from "./tts";
+
+export interface Chunk {
+  section: number; // spine index
+  block: number;   // paragraph number within the section (see blockElements)
+  part: number;    // piece of a long paragraph
+  offset: number;  // where this piece starts in the paragraph's text
+  text: string;
+}
+
+export type NarratorState = "idle" | "loading" | "playing" | "paused";
+
+export interface NarratorOpts {
+  book: Book;
+  bookRec: BookRec;
+  rate: number;
+  onChunk(c: Chunk): void;               // a piece starts playing
+  onProgress(c: Chunk, frac: number): void;
+  onState(s: NarratorState): void;
+  onError(message: string): void;
+  beforeSpend(usd: number): Promise<boolean>;
+}
+
+const AHEAD_CHARS = 5000; // about five minutes of speech made ahead
+
+export function createNarrator(o: NarratorOpts) {
+  const audio = new Audio();
+  audio.preload = "auto";
+  audio.setAttribute("playsinline", "");
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const spine = o.book.spine as any;
+  const sectionCount: number = spine.spineItems?.length ?? 0;
+
+  const chunkCache = new Map<number, Promise<Chunk[]>>();
+  function chunksOf(section: number): Promise<Chunk[]> {
+    let p = chunkCache.get(section);
+    if (!p) {
+      p = (async () => {
+        const item = spine.get(section);
+        if (!item) return [];
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        const doc = (await (o.book as any).load(item.url)) as Document;
+        const out: Chunk[] = [];
+        blockElements(doc).forEach((el, block) => {
+          let offset = 0;
+          const full = blockText(el);
+          splitForSpeech(full).forEach((text, part) => {
+            const at = full.indexOf(text, offset);
+            offset = at >= 0 ? at : offset;
+            out.push({ section, block, part, offset, text });
+            offset += text.length;
+          });
+        });
+        return out;
+      })().catch((e) => { console.warn("read aloud: couldn't read section", section, e); return []; });
+      chunkCache.set(section, p);
+    }
+    return p;
+  }
+
+  let state: NarratorState = "idle";
+  const setState = (s: NarratorState) => { if (s !== state) { state = s; o.onState(s); } };
+
+  interface Entry { chunk: Chunk; clip: Promise<Clip> }
+  let queue: Entry[] = []; // queue[0] is the one playing
+  let cursor = { section: 0, i: 0 }; // the next piece to queue
+  let gen = 0;          // bumps on every stop or jump; older work then gives up
+  let fetching: Promise<unknown> = Promise.resolve(); // one request to Google at a time
+  let filling = -1;
+  let url = "";
+
+  async function take(): Promise<Chunk | null> {
+    while (cursor.section < sectionCount) {
+      const list = await chunksOf(cursor.section);
+      if (cursor.i < list.length) return list[cursor.i++];
+      cursor = { section: cursor.section + 1, i: 0 };
+    }
+    return null;
+  }
+
+  function fetchClip(c: Chunk, g: number): Promise<Clip> {
+    const p = fetching.catch(() => undefined).then(() => {
+      if (g !== gen) throw new StoppedError();
+      return clip(o.bookRec, c.text, o.beforeSpend);
+    });
+    fetching = p;
+    return p;
+  }
+
+  async function fill(g: number) {
+    if (filling === g) return;
+    filling = g;
+    try {
+      for (;;) {
+        const ahead = queue.slice(1).reduce((a, e) => a + e.chunk.text.length, 0);
+        if (queue.length >= 2 && ahead >= AHEAD_CHARS) break;
+        const c = await take();
+        if (g !== gen || !c) break;
+        const entry = { chunk: c, clip: fetchClip(c, g) };
+        entry.clip.catch(() => undefined); // handled when it's played
+        queue.push(entry);
+      }
+    } finally {
+      if (filling === g) filling = -1;
+    }
+  }
+
+  async function playHead(g: number) {
+    if (!queue.length) await fill(g);
+    if (g !== gen) return;
+    const e = queue[0];
+    if (!e) return stop(); // end of the book
+    setState("loading");
+    let c: Clip;
+    try {
+      c = await e.clip;
+    } catch (err) {
+      if (g !== gen) return;
+      if (!(err instanceof StoppedError)) o.onError(err instanceof Error ? err.message : String(err));
+      return stop();
+    }
+    if (g !== gen) return;
+    if (url) URL.revokeObjectURL(url);
+    url = URL.createObjectURL(new Blob([c.bytes], { type: c.type }));
+    audio.src = url;
+    audio.playbackRate = o.rate;
+    o.onChunk(e.chunk);
+    try {
+      await audio.play();
+      if (g === gen) setState("playing");
+    } catch (err) {
+      console.warn("read aloud: play() refused", err);
+      if (g === gen) setState("paused");
+    }
+    void fill(g);
+  }
+
+  audio.addEventListener("ended", () => {
+    queue.shift();
+    void playHead(gen);
+  });
+  audio.addEventListener("timeupdate", () => {
+    const e = queue[0];
+    if (e && audio.duration > 0) o.onProgress(e.chunk, Math.min(1, audio.currentTime / audio.duration));
+  });
+  audio.addEventListener("pause", () => { if (state === "playing" && !audio.ended) setState("paused"); });
+  audio.addEventListener("play", () => { if (state === "paused") setState("playing"); });
+
+  /** Start reading at a paragraph (and keep going to the end of the book). */
+  async function start(section: number, block: number) {
+    const g = ++gen;
+    audio.pause();
+    queue = [];
+    const list = await chunksOf(section);
+    if (g !== gen) return;
+    const i = list.findIndex((c) => c.block >= block);
+    cursor = { section, i: i < 0 ? list.length : i };
+    setState("loading");
+    await playHead(g);
+  }
+
+  function stop() {
+    gen++;
+    queue = [];
+    audio.pause();
+    audio.removeAttribute("src");
+    audio.load();
+    if (url) { URL.revokeObjectURL(url); url = ""; }
+    setState("idle");
+  }
+
+  function toggle() {
+    if (state === "idle") return;
+    if (audio.paused) audio.play().then(() => setState("playing"), () => setState("paused"));
+    else { audio.pause(); setState("paused"); }
+  }
+
+  /** Next or previous paragraph. Back restarts the paragraph if it's a few seconds in. */
+  async function skip(dir: 1 | -1) {
+    const e = queue[0];
+    if (!e) return;
+    const { section, block } = e.chunk;
+    if (dir === 1) {
+      const list = await chunksOf(section);
+      const next = list.find((c) => c.block > block);
+      return next ? start(section, next.block) : start(section + 1, 0);
+    }
+    if (audio.currentTime > 3 || e.chunk.part > 0) return start(section, block);
+    if (block > 0) return start(section, block - 1);
+    for (let s = section - 1; s >= 0; s--) {
+      const list = await chunksOf(s);
+      if (list.length) return start(s, list[list.length - 1].block);
+    }
+    return start(section, 0);
+  }
+
+  function setRate(r: number) {
+    o.rate = r;
+    audio.playbackRate = r;
+  }
+
+  return {
+    start, stop, toggle, skip, setRate,
+    state: () => state,
+    current: () => queue[0]?.chunk,
+    audio,
+  };
+}
+
+export type Narrator = ReturnType<typeof createNarrator>;

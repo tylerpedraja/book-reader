@@ -2,6 +2,7 @@ import { getSettings, saveSettings, type Settings } from "../db";
 import { makeBackup, restoreBackup, shareOrDownload } from "../backup";
 import { h, icon, timeAgo, toast } from "../ui";
 import { BUILD, clearLog, copyLog } from "../log";
+import { audioType, clearSavedAudio, savedAudioSize, synthesize, VOICES } from "../tts";
 
 export async function settingsView(root: HTMLElement) {
   const s = await getSettings();
@@ -24,6 +25,55 @@ export async function settingsView(root: HTMLElement) {
       toast(keyInput.value.trim() ? "API key saved on this phone" : "API key removed");
     },
   }) as HTMLInputElement;
+
+  const ttsKeyInput = h("input", {
+    id: "tts-key",
+    type: "password",
+    autocomplete: "off",
+    spellcheck: false,
+    placeholder: "AIza…",
+    value: s.ttsKey,
+    onchange: async () => {
+      await save({ ttsKey: ttsKeyInput.value.trim() });
+      toast(ttsKeyInput.value.trim() ? "Read-aloud key saved on this phone" : "Read-aloud key removed");
+    },
+  }) as HTMLInputElement;
+
+  const known = VOICES.some(([v]) => v === s.ttsVoice);
+  const voiceSelect = h("select", {
+    id: "tts-voice",
+    onchange: () => save({ ttsVoice: voiceSelect.value }),
+  }, ...(known ? [] : [[s.ttsVoice, s.ttsVoice] as [string, string]]).concat(VOICES).map(([v, label]) =>
+    h("option", { value: v, ...(v === s.ttsVoice ? { selected: true } : {}) }, label))) as HTMLSelectElement;
+
+  let sample: HTMLAudioElement | undefined;
+  const previewBtn = h("button", {
+    class: "icon-btn",
+    "aria-label": "Hear this voice",
+    onclick: async () => {
+      const key = (await getSettings()).ttsKey;
+      if (!key) return toast("Add the read-aloud key first");
+      try {
+        const bytes = await synthesize("The beam swept the water every nine seconds, as it always had.", voiceSelect.value, key);
+        sample?.pause();
+        sample = new Audio(URL.createObjectURL(new Blob([bytes], { type: audioType(bytes) })));
+        await sample.play();
+      } catch (e) {
+        toast(e instanceof Error ? e.message : "Couldn't play the sample", 6000);
+      }
+    },
+  }, icon("play", 18));
+
+  const audioMb = (await savedAudioSize()) / 1e6;
+  const clearAudioBtn = h("button", {
+    class: "btn",
+    onclick: async () => {
+      if (!confirm("Delete all saved read-aloud audio? Hearing it again will cost the same as the first time.")) return;
+      await clearSavedAudio();
+      toast("Saved audio deleted");
+      settingsView(root);
+    },
+  }, `Delete saved audio · ${audioMb < 0.1 ? "0" : audioMb.toFixed(1)} MB`);
 
   const money = (id: string, label: string, field: "weeklyLimit" | "monthlyLimit" | "askOver") =>
     h("div", { class: "row" },
@@ -107,6 +157,22 @@ export async function settingsView(root: HTMLElement) {
             segmented("Default model", [["haiku", "Haiku ~0.2¢"], ["sonnet", "Sonnet ~2¢"]], s.defaultModel, (v) => save({ defaultModel: v })),
           ),
         ),
+      ),
+
+      h("section", { class: "section" },
+        h("h2", { class: "label" }, "Read aloud"),
+        h("div", { class: "card list" },
+          h("div", { class: "row stack" },
+            h("label", { for: "tts-key" }, "Google Text-to-Speech API key"),
+            ttsKeyInput,
+            h("p", { class: "muted small" }, "Google Cloud console → APIs & Services: turn on Cloud Text-to-Speech API, then Credentials → Create API key, restricted to that API. About 20 hours a month free, then roughly $1.50 an hour. Kept on this phone, never in backups."),
+          ),
+          h("div", { class: "row" },
+            h("label", { for: "tts-voice" }, "Voice"),
+            h("div", { class: "voice-pick" }, voiceSelect, previewBtn),
+          ),
+        ),
+        h("div", { class: "button-row" }, clearAudioBtn),
       ),
 
       h("section", { class: "section" },
