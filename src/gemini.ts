@@ -129,13 +129,18 @@ export async function generate(o: {
   };
   for (;;) {
     const { done, value } = await reader.read();
-    if (value) buf += dec.decode(value, { stream: true }).replace(/\r\n/g, "\n");
+    if (value) buf += dec.decode(value, { stream: true });
+    // Line breaks may be \r\n, and a piece can end between the \r and the \n: hold a trailing \r
+    // back until the next piece, or two events run together and are lost.
+    const hold = !done && buf.endsWith("\r") ? "\r" : "";
+    buf = (hold ? buf.slice(0, -1) : buf).replace(/\r\n?/g, "\n");
     let i: number;
     while ((i = buf.indexOf("\n\n")) >= 0 || (done && buf.trim())) {
       const block = i >= 0 ? buf.slice(0, i) : buf;
       buf = i >= 0 ? buf.slice(i + 2) : "";
-      handle(block.split(/\r?\n/).filter((l) => l.startsWith("data:")).map((l) => l.slice(5).trimStart()).join("\n"));
+      handle(block.split("\n").filter((l) => l.startsWith("data:")).map((l) => l.slice(5).trimStart()).join("\n"));
     }
+    buf += hold;
     if (done) break;
   }
   return { text, model, usage, status };

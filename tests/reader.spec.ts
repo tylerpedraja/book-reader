@@ -701,6 +701,29 @@ test("settings change only when Save is tapped", async ({ page }) => {
   await expect(page.getByRole("button", { name: "Copy debug log" })).toBeVisible();
 });
 
+test("streamed replies survive being cut anywhere, even between \r and \n", async ({ page }) => {
+  await page.goto("/");
+  const texts = await page.evaluate(async () => {
+    const { saveSettings } = await import("/src/db.ts");
+    const { generate } = await import("/src/gemini.ts");
+    await saveSettings({ geminiKey: "AIza-test" });
+    const words = ['{"name":"Maren ', 'Holt","voice":"woman ', "in ", "her ", 'forties"}'];
+    const ev = (e: object) => `event: x\r\ndata: ${JSON.stringify(e)}\r\n\r\n`;
+    const body = words.map((w) => ev({ event_type: "step.delta", delta: { type: "text", text: w } })).join("")
+      + ev({ event_type: "interaction.completed", interaction: { status: "completed", usage: { total_input_tokens: 5, total_output_tokens: 5 } } });
+    const out: string[] = [];
+    // cut the stream into two pieces at every possible place
+    for (let cut = 1; cut < body.length; cut++) {
+      window.fetch = async () => new Response(new ReadableStream({
+        start(c) { const enc = new TextEncoder(); c.enqueue(enc.encode(body.slice(0, cut))); c.enqueue(enc.encode(body.slice(cut))); c.close(); },
+      }), { headers: { "content-type": "text/event-stream" } });
+      out.push((await generate({ model: "m", system: "", turns: [{ role: "user", text: "hi" }], maxTokens: 10 })).text);
+    }
+    return [...new Set(out)];
+  });
+  expect(texts).toEqual(['{"name":"Maren Holt","voice":"woman in her forties"}']);
+});
+
 test("characters keep one voice: names match the cast, narrators don't get one", async ({ page }) => {
   await page.goto("/");
   const r = await page.evaluate(async () => {
