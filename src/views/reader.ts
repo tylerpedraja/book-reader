@@ -419,7 +419,7 @@ export async function readerView(root: HTMLElement, bookId: string) {
             h("button", {
               class: `toc-item${c.index === chapterFor(pos.chapterIndex)?.index ? " current" : ""}`,
               onclick: () => { closePopover(); rendition.display(book.spine.get(c.index).href); },
-            }, h("span", { class: "muted small" }, String(c.order)), c.title)),
+            }, c.title)),
         ),
       );
     }

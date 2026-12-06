@@ -98,8 +98,9 @@ async function logSpend(book: BookRec, kind: "question" | "summary", r: Result) 
 
 export interface Position { chapterIndex: number; fraction: number } // fraction = end of the visible page
 
+// Chapters go by their own titles: section numbers count cover and title pages, so they mislead.
 function label(c: ChapterRec) {
-  return `Chapter ${c.order}${c.title && !/^chapter\s/i.test(c.title) ? ` “${c.title}”` : ` (${c.title})`}`;
+  return `“${c.title}”`;
 }
 
 function cut(text: string, fraction: number) {
@@ -150,7 +151,7 @@ function buildContext(o: BuildOpts) {
   const pct = Math.round(o.pos.fraction * 100);
   const parts = [
     `<book>“${o.book.title}”${o.book.author ? ` by ${o.book.author}` : ""}</book>`,
-    `<reader_position>${label(cur)} (chapter ${cur.order} of ${o.chapters.length}), about ${pct}% of the way through it.</reader_position>`,
+    `<reader_position>${label(cur)} (section ${cur.order} of ${o.chapters.length} in the file), about ${pct}% of the way through it.</reader_position>`,
   ];
   if (sums.length) parts.push(`<chapter_summaries>\n${sums.join("\n")}\n</chapter_summaries>`);
   if (passages.length)

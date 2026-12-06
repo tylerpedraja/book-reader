@@ -263,7 +263,7 @@ test("hold at the page edge to select across pages; prompts follow the selection
   await expect(page.locator(".quick")).toContainText("Tell me about Maren");
   await expect(page.locator(".quick .pill-var").first()).toHaveText("Maren");
   await expect(page.locator(".quick")).not.toContainText("Catch me up");
-  await expect(page.locator(".quick")).toContainText("Summarize chapter 1");
+  await expect(page.locator(".quick")).toContainText("Summarize The Keeper");
   await page.getByRole("button", { name: "Close chat" }).first().click();
 
   // hold, drag to the right edge, wait: the page turns and the selection carries on
