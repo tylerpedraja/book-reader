@@ -4,7 +4,7 @@ import type { Book } from "epubjs";
 import { db, getSettings, type BookRec } from "./db";
 import { BLOCK, blockElements, blockText, clips, hash, savedClip, silence, splitForSpeech, StoppedError, tightWav, type Clip, type Speech } from "./tts";
 import type { Director } from "./director";
-import { desktopClip } from "./desktop";
+import { bookProgress, desktopClip } from "./desktop";
 
 export interface Chunk {
   section: number; // spine index
@@ -115,11 +115,21 @@ export function createNarrator(o: NarratorOpts) {
     })());
   }
 
+  // how the desktop makes its audio; kept with each saved paragraph so a remade book never mixes with the old one
+  let stamp: Promise<string> | undefined;
+  const stampKey = `desktop-stamp|${o.bookRec.id}`;
+  function renderStamp() {
+    return (stamp ??= bookProgress(o.bookRec.id).then(
+      (p) => { const st = p?.stamp ?? ""; try { localStorage.setItem(stampKey, st); } catch { /* private mode */ } return st; },
+      () => { try { return localStorage.getItem(stampKey) ?? ""; } catch { return ""; } }, // offline: what it was last time
+    ));
+  }
+
   /** A paragraph from the desktop's audiobook (kept on the phone once fetched); waits while it's being made. */
   async function desktopFetch(c: Chunk, g: number): Promise<Clip> {
     const { offsets } = await allChunks();
     const index = offsets[c.section] + c.i;
-    const key = `${o.bookRec.id}|desktop|${index}|${hash(c.text)}`;
+    const key = `${o.bookRec.id}|desktop|${await renderStamp()}|${index}|${hash(c.text)}`;
     const d = await db();
     const saved = await d.get("audio", key);
     if (saved) return { bytes: saved.bytes, type: saved.type, cached: true };

@@ -4,7 +4,7 @@
 import { getSettings } from "./db";
 
 export interface DesktopBook {
-  id: string; title: string; total: number; done: number;
+  id: string; title: string; stamp?: string; total: number; done: number;
   readyFrom: number; aheadCount: number; running: boolean; error?: string;
 }
 

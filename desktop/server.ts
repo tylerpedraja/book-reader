@@ -62,10 +62,12 @@ interface Book {
   startAt: number;           // where the reader is: made first, then on to the end, then the beginning
   running: boolean;
   version: number;           // bumped when the chunks change; old work is thrown away
+  stamp?: string;            // how its audio was made (RENDER_STAMP)
   error?: string;
 }
 // stamp on everything made, so a later change of model or method never mixes into a book
-const RENDER_STAMP = "qwen3tts-vd-1.7b|director-v1";
+// (v2: one narrator performs every character, like a studio audiobook)
+const RENDER_STAMP = "qwen3tts-vd-1.7b|director-v1|one-narrator-v2";
 
 const dirOf = (id: string) => path.join(BOOKS, id.replace(/[^\w.-]/g, "_"));
 const readJson = <T>(f: string, fallback: T): T => { try { return JSON.parse(fs.readFileSync(f, "utf8")) as T; } catch { return fallback; } };
@@ -74,7 +76,14 @@ const writeJson = (f: string, v: unknown) => { fs.writeFileSync(f + ".tmp", JSON
 const books = new Map<string, Book>();
 for (const d of fs.readdirSync(BOOKS)) {
   const b = readJson<Book | null>(path.join(BOOKS, d, "book.json"), null);
-  if (b) books.set(b.id, b);
+  if (!b) continue;
+  // made a different way before: keep the directions, make the audio again
+  if (b.stamp !== RENDER_STAMP) {
+    for (const sub of ["clips", "refs", "work"]) fs.rmSync(path.join(BOOKS, d, sub), { recursive: true, force: true });
+    b.stamp = RENDER_STAMP;
+    writeJson(path.join(BOOKS, d, "book.json"), b);
+  }
+  books.set(b.id, b);
 }
 const saveBook = (b: Book) => { fs.mkdirSync(dirOf(b.id), { recursive: true }); writeJson(path.join(dirOf(b.id), "book.json"), b); };
 const clipFile = (b: Book, i: number) => path.join(dirOf(b.id), "clips", `${i}.m4a`);
@@ -86,7 +95,7 @@ function progress(b: Book) {
   // how far it has made, without a gap, from where the reader is
   let ahead = 0;
   for (const i of order(b)) { if (!isDone(b, i)) break; ahead++; }
-  return { id: b.id, title: b.title, total: b.chunks.length, done, readyFrom: b.startAt, readyTo: (b.startAt + ahead) % Math.max(1, b.chunks.length), aheadCount: ahead, running: b.running, error: b.error };
+  return { id: b.id, title: b.title, stamp: RENDER_STAMP, total: b.chunks.length, done, readyFrom: b.startAt, readyTo: (b.startAt + ahead) % Math.max(1, b.chunks.length), aheadCount: ahead, running: b.running, error: b.error };
 }
 
 /* ---------- the director (local LLM, on the GPU while it works) ---------- */
@@ -222,9 +231,11 @@ function ask(msg: object): Promise<WorkerReply> {
   return new Promise((ok) => { w.waiting.set(id, ok); w.p.stdin!.write(JSON.stringify({ ...msg, id }) + "\n"); });
 }
 
-/** How a speaker always sounds, for the voice. */
-function voiceFor(cast: Cast, speaker: string) {
-  return speaker === "narrator" ? cfg.narrator : who(cast, speaker)?.voice ?? cfg.narrator;
+/** How a stretch is read. One narrator reads everything, as in a studio audiobook: a character's
+ *  lines are performed in the narrator's own voice, shaded toward how that character sounds. */
+function performance(cast: Cast, speaker: string, mood: string) {
+  const c = speaker === "narrator" ? undefined : who(cast, speaker);
+  return c ? `voicing ${c.name}'s line, suggesting ${c.voice} through the narrator's own voice (a shading, not an impression): ${mood}` : mood;
 }
 
 /** Voice paragraphs [list] (already directed), a few at a time, in order. */
@@ -242,8 +253,8 @@ async function voice(b: Book, list: number[], stop: () => boolean) {
     let stretches = 0;
     while (k < todo.length && (group.length === 0 || stretches + dirs[todo[k]].length <= 14)) { stretches += dirs[todo[k]].length; group.push(todo[k++]); }
     const items = group.flatMap((i) => dirs[i].map((s, n) => ({
-      chunk: i, n, text: s.text, voice: voiceFor(cast, s.speaker), mood: s.mood,
-      ref: path.join(dirOf(b.id), "refs", `${s.speaker.replace(/[^\w.-]/g, "_")}.npy`),
+      chunk: i, n, text: s.text, voice: cfg.narrator, mood: performance(cast, s.speaker, s.mood),
+      ref: path.join(dirOf(b.id), "refs", "narrator.npy"), // every line is checked against the narrator's voice
     })));
     const out = path.join(dirOf(b.id), "work");
     fs.mkdirSync(out, { recursive: true });
@@ -331,6 +342,19 @@ http.createServer(async (req, res) => {
     ? { "access-control-allow-origin": origin, "access-control-allow-headers": "content-type, x-desktop-token", "access-control-allow-methods": "GET, PUT, POST, DELETE, OPTIONS", vary: "origin" }
     : {};
   if (req.method === "OPTIONS") { res.writeHead(204, cors); return res.end(); }
+  // Pairing page: open this server's address on the phone to copy the address and code into the app.
+  // Only reachable on your own Tailscale network (and this computer); other sites can't read it.
+  if (req.method === "GET" && (req.url === "/" || req.url === "/pair")) {
+    const host = String(req.headers["x-forwarded-host"] ?? req.headers.host ?? "");
+    const addr = host.endsWith(".ts.net") ? `https://${host}` : `http://${host}`;
+    const esc = (t: string) => t.replace(/[&<>"]/g, (c) => `&#${c.charCodeAt(0)};`);
+    const row = (label: string, v: string) => `<p>${label}</p><div class="v">${esc(v)}</div><button onclick="navigator.clipboard.writeText('${esc(v)}').then(()=>this.textContent='Copied')">Copy</button>`;
+    res.writeHead(200, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store", "x-frame-options": "DENY" });
+    return res.end(`<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1"><title>Book Reader desktop</title>
+<style>body{font:17px -apple-system,system-ui,sans-serif;margin:24px;max-width:520px}.v{font:15px ui-monospace,monospace;word-break:break-all;background:#f2f0ea;padding:10px;border-radius:8px}button{margin:8px 0 18px;padding:10px 16px;font-size:16px;border-radius:8px;border:1px solid #bbb;background:#fff}p{margin:14px 0 6px;color:#555}</style>
+<h2>Book Reader desktop</h2><p>In the app: Settings → Desktop audiobooks. Paste these, then Save.</p>
+${row("Desktop address", addr)}${row("Desktop code", cfg.token)}`);
+  }
   if (!sameToken(String(req.headers["x-desktop-token"] ?? ""))) return json(res, 401, { error: "wrong desktop code" }, cors);
   try {
     const url = new URL(req.url ?? "/", "http://x");
@@ -346,7 +370,7 @@ http.createServer(async (req, res) => {
       const same = b && JSON.stringify(b.chunks) === JSON.stringify(chunks);
       if (!b || !same) {
         if (b) fs.rmSync(dirOf(id), { recursive: true, force: true }); // the book changed: start over
-        b = { id, title: String(j.title ?? ""), chunks, startAt: 0, running: false, version: (b?.version ?? 0) + 1 };
+        b = { id, title: String(j.title ?? ""), chunks, startAt: 0, running: false, version: (b?.version ?? 0) + 1, stamp: RENDER_STAMP };
         books.set(id, b);
       }
       b.startAt = Math.min(b.chunks.length - 1, Math.max(0, Number(j.startAt) || 0));
