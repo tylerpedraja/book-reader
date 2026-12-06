@@ -12,6 +12,7 @@ export function haptic() {
     input.type = "checkbox";
     input.setAttribute("switch", "");
     input.id = "haptic-switch";
+    input.tabIndex = -1; // never take focus away from the page being selected
     label = document.createElement("label");
     label.htmlFor = input.id;
     label.setAttribute("aria-hidden", "true");
@@ -19,5 +20,7 @@ export function haptic() {
     label.append(input);
     document.body.append(label);
   }
+  const active = document.activeElement as HTMLElement | null;
   label.click();
+  if (document.activeElement !== active) (document.activeElement as HTMLElement | null)?.blur();
 }

@@ -39,6 +39,8 @@ function visibleRect(r: Range): DOMRect | undefined {
   return new DOMRect(left, top, right - left, bottom - top);
 }
 
+const installed = new WeakSet<Document>();
+
 export function installTouchSelect(doc: Document, opts: {
   onSelect: (text: string, clear: () => void, rect?: DOMRect) => void;
   onClear: () => void;
@@ -47,6 +49,8 @@ export function installTouchSelect(doc: Document, opts: {
   /** Called the moment a hold becomes a selection (for a haptic tap). */
   onStart?: () => void;
 }) {
+  if (installed.has(doc)) return; // one set of listeners per page
+  installed.add(doc);
   const win = doc.defaultView!;
   const style = doc.createElement("style");
   style.textContent = `
@@ -54,11 +58,13 @@ export function installTouchSelect(doc: Document, opts: {
       html, body { -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; touch-action: none; }
     }
     html.measuring, html.measuring body { -webkit-user-select: text !important; user-select: text !important; }
-    .reader-sel-layer { position: fixed; inset: 0; pointer-events: none; z-index: 2147483647; }
-    .reader-sel-layer > div { position: fixed; background: rgba(47, 93, 138, 0.28); border-radius: 2px; }`;
+    /* solid boxes in a see-through layer: where boxes overlap (italic, links) the tint stays even */
+    .reader-sel-layer { position: fixed; inset: 0; pointer-events: none; z-index: 2147483647; opacity: 0.28; }
+    .reader-sel-layer > div { position: fixed; background: rgb(47, 93, 138); }`;
   (doc.head ?? doc.documentElement).appendChild(style);
 
   let timer = 0, x0 = 0, y0 = 0;
+  let down = false, downAt = 0; // a finger is on the glass, since when
   let anchor: Range | null = null;
   let range: Range | null = null;
   let selecting = false;
@@ -93,8 +99,11 @@ export function installTouchSelect(doc: Document, opts: {
     if (!isTouch(e)) return;
     if (shown) { clear(); opts.onClear(); }
     x0 = e.clientX; y0 = e.clientY;
+    down = true; downAt = Date.now();
     clearTimeout(timer);
     timer = win.setTimeout(() => {
+      // Only a finger still held down the whole time selects; a tap never does.
+      if (!down || Date.now() - downAt < HOLD_MS - 20) return;
       const w = wordAt(doc, x0, y0);
       if (!w) return;
       anchor = w;
@@ -106,17 +115,19 @@ export function installTouchSelect(doc: Document, opts: {
     }, HOLD_MS);
   });
 
-  doc.addEventListener("pointermove", (e) => {
-    if (!isTouch(e)) return;
+  // Moves arrive as pointer events, and on iPhone after a long press only as touch events.
+  function move(x: number, y: number, e: Event) {
     if (!selecting) {
-      if (Math.hypot(e.clientX - x0, e.clientY - y0) > SLOP) clearTimeout(timer);
+      if (Math.hypot(x - x0, y - y0) > SLOP) clearTimeout(timer);
       return;
     }
-    e.preventDefault();
-    lastX = e.clientX; lastY = e.clientY;
+    if (e.cancelable) e.preventDefault();
+    lastX = x; lastY = y;
     watchEdge();
-    extendTo(e.clientX, e.clientY);
-  });
+    extendTo(x, y);
+  }
+  doc.addEventListener("pointermove", (e) => { if (isTouch(e)) move(e.clientX, e.clientY, e); });
+  doc.addEventListener("touchmove", (e) => { const t = e.touches[0]; if (t) move(t.clientX, t.clientY, e); }, { passive: false });
 
   // Finger resting at the edge while selecting: turn the page and keep selecting.
   function watchEdge() {
@@ -150,8 +161,10 @@ export function installTouchSelect(doc: Document, opts: {
     paint();
   }
 
-  const finish = (e: PointerEvent) => {
-    if (!isTouch(e)) return;
+  // The finger lifted. iPhone may not send pointerup after a long press, so touchend counts too;
+  // whichever arrives first finishes the selection and shows the bar straight away.
+  function end() {
+    down = false;
     clearTimeout(timer);
     clearTimeout(dwell);
     dwellDir = 0;
@@ -164,9 +177,11 @@ export function installTouchSelect(doc: Document, opts: {
     if (text.length < 1) return clear();
     shown = true;
     opts.onSelect(text, clear, visibleRect(range!));
-  };
-  doc.addEventListener("pointerup", finish);
-  doc.addEventListener("pointercancel", finish);
+  }
+  doc.addEventListener("pointerup", (e) => { if (isTouch(e)) end(); });
+  doc.addEventListener("touchend", (e) => { if (e.touches.length === 0) end(); }, { passive: true });
+  doc.addEventListener("touchcancel", end, { passive: true });
+  // pointercancel is ignored: iPhone sends it when its own long-press handling starts, while the finger is still down.
 
   // A long press must not also count as a tap (which would turn the page).
   win.addEventListener("click", (e) => {

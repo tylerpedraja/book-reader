@@ -261,8 +261,9 @@ test("hold at the page edge to select across pages; prompts follow the selection
   await fire("pointerup", start.x, start.y);
   await page.locator(".sel-bar").getByRole("button", { name: /Ask about this/ }).click();
   await expect(page.locator(".quick")).toContainText("Tell me about Maren");
-  await expect(page.locator(".quick .pill-var")).toHaveText("Maren");
+  await expect(page.locator(".quick .pill-var").first()).toHaveText("Maren");
   await expect(page.locator(".quick")).not.toContainText("Catch me up");
+  await expect(page.locator(".quick")).toContainText("Summarize chapter 1");
   await page.getByRole("button", { name: "Close chat" }).first().click();
 
   // hold, drag to the right edge, wait: the page turns and the selection carries on
@@ -304,4 +305,56 @@ test("uniform look evens out a book's own fonts; the switch brings them back", a
   await page.getByRole("button", { name: "Text size and theme" }).click();
   await page.getByRole("switch", { name: /book’s own fonts/ }).click();
   await expect.poll(async () => (await size()).p).toBe("9px");
+});
+
+test("a quick tap after a selection clears it and never selects", async ({ page }, info) => {
+  test.skip(info.project.name !== "iphone", "touch screens");
+  await addSample(page);
+  await openBook(page);
+  const iframe = page.locator(".viewer iframe").first();
+  const fire = (type: string, x: number, y: number) => iframe.evaluate((f: HTMLIFrameElement, [type, x, y]) => {
+    const doc = f.contentDocument!;
+    (doc.elementFromPoint(x as number, y as number) ?? doc.body).dispatchEvent(new PointerEvent(type as string, { pointerType: "touch", pointerId: 7, clientX: x as number, clientY: y as number, bubbles: true, cancelable: true }));
+  }, [type, x, y] as const);
+  const pts = await iframe.evaluate((f: HTMLIFrameElement) => {
+    const doc = f.contentDocument!;
+    const t = Array.from(doc.querySelectorAll("p")).find((x) => x.textContent!.startsWith("She read"))!.firstChild as Text;
+    const at = (i: number) => { const r = doc.createRange(); r.setStart(t, i); r.setEnd(t, i + 1); const b = r.getBoundingClientRect(); return { x: b.left + b.width / 2, y: b.top + b.height / 2 }; };
+    return { a: at(5), b: at(30) };
+  });
+  const boxes = () => iframe.evaluate((f: HTMLIFrameElement) => f.contentDocument!.querySelectorAll(".reader-sel-layer > div").length);
+
+  await fire("pointerdown", pts.a.x, pts.a.y);
+  await page.waitForTimeout(800);
+  await fire("pointerup", pts.a.x, pts.a.y);
+  await expect(page.locator(".sel-bar")).toBeVisible();
+  expect(await boxes()).toBeGreaterThan(0);
+
+  // quick tap on another word
+  await fire("pointerdown", pts.b.x, pts.b.y);
+  await page.waitForTimeout(120);
+  await fire("pointerup", pts.b.x, pts.b.y);
+  await page.waitForTimeout(1000);
+  await expect(page.locator(".sel-bar")).toBeHidden();
+  expect(await boxes()).toBe(0);
+
+  // even if the lift arrives only as a touchend, a tap still doesn't select
+  await fire("pointerdown", pts.b.x, pts.b.y);
+  await page.waitForTimeout(120);
+  await iframe.evaluate((f: HTMLIFrameElement) => f.contentDocument!.dispatchEvent(Object.assign(new Event("touchend"), { touches: [] })));
+  await page.waitForTimeout(1000);
+  expect(await boxes()).toBe(0);
+
+  // after a hold, the lift may come only as a touchend: the bar must show right away
+  await fire("pointerdown", pts.a.x, pts.a.y);
+  await page.waitForTimeout(800);
+  await iframe.evaluate((f: HTMLIFrameElement) => f.contentDocument!.dispatchEvent(Object.assign(new Event("touchend"), { touches: [] })));
+  await expect(page.locator(".sel-bar")).toBeVisible();
+
+  // the tint is one see-through layer, so overlapping boxes (italics) don't darken
+  const op = await iframe.evaluate((f: HTMLIFrameElement) => {
+    const doc = f.contentDocument!; const l = doc.createElement("div"); l.className = "reader-sel-layer"; doc.body.append(l);
+    const o = getComputedStyle(l).opacity; l.remove(); return o;
+  });
+  expect(Number(op)).toBeLessThan(0.5);
 });

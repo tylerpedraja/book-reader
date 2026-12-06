@@ -205,7 +205,7 @@ export async function createChat(opts: {
         : quote
           ? [pill("Summarize this passage", () => send("Summarize this passage in plain words.", quote))]
           : []),
-      pill("Summarize this chapter", () => send(`Summarize chapter ${curOrder()} so far.`, undefined, { wholeChapter: true })),
+      pill(["Summarize chapter ", h("b", { class: "pill-var" }, String(curOrder()))], () => send(`Summarize chapter ${curOrder()} so far.`, undefined, { wholeChapter: true })),
     );
   }
   paintQuick();
@@ -248,6 +248,7 @@ export async function createChat(opts: {
       el.setAttribute("aria-hidden", "false");
       opts.onOpenChange(true);
       refreshSpoilerChip();
+      paintQuick(); // chapter number may have changed while reading
       list.scrollTop = list.scrollHeight;
       if (q && !window.matchMedia("(pointer: coarse)").matches) input.focus();
     },
