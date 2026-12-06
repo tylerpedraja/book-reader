@@ -88,6 +88,13 @@ test("ask a question and see its cost", async ({ page }) => {
   const answer = page.locator(".msg.assistant").last();
   await expect(answer.locator(".msg-meta")).toContainText(/¢.*Haiku/, { timeout: 20_000 });
 
+  // The answer cites a passage; tapping the cite opens it in a preview.
+  await answer.locator(".cite").first().click();
+  await expect(page.locator(".peek")).toBeVisible();
+  await expect(page.locator(".peek")).toContainText("Source");
+  await page.locator(".peek").getByRole("button", { name: /close/i }).click();
+  await expect(page.locator(".peek")).toHaveCount(0);
+
   // The chat is still there after a reload.
   await page.reload();
   await page.locator(".ask-btn, .ask-tab").filter({ visible: true }).first().click();
@@ -221,7 +228,7 @@ test("press and hold selects words with our bar, not the browser's", async ({ pa
   await fire("pointermove", pts.b.x, pts.b.y);
   await fire("pointerup", pts.b.x, pts.b.y);
   await expect(page.locator(".sel-bar")).toBeVisible();
-  await expect(page.locator(".sel-bar")).toContainText("Ask about this");
+  await expect(page.locator(".sel-bar").getByRole("button", { name: "Ask about this" })).toBeVisible();
   // the bar sits beside the selected words, not on top of them
   const bar = (await page.locator(".sel-bar").boundingBox())!;
   const fb = (await iframe.boundingBox())!;
@@ -379,4 +386,102 @@ test("layout menu switches between one and two pages", async ({ page }, info) =>
 
   await page.getByRole("group", { name: "Page layout" }).getByRole("button", { name: "Two" }).click();
   await expect.poll(widest).toBeLessThan(viewerW * 0.55);
+});
+
+test("slide the chat panel open and closed with a finger", async ({ page }) => {
+  const errors = watchErrors(page);
+  await addSample(page);
+  await openBook(page);
+  const opener = page.locator(".ask-btn, .ask-tab").filter({ visible: true }).first();
+  const chat = page.locator(".chat:not(.search-panel)");
+  const wide = (page.viewportSize()?.width ?? 0) >= 600;
+
+  // Drag the opener inwards: the panel follows and stays open.
+  const o = (await opener.boundingBox())!;
+  await page.mouse.move(o.x + o.width / 2, o.y + o.height / 2);
+  await page.mouse.down();
+  for (let i = 1; i <= 10; i++) {
+    await page.mouse.move(o.x + o.width / 2 - (wide ? i * 40 : 0), o.y + o.height / 2 - (wide ? 0 : i * 60));
+  }
+  await page.waitForTimeout(150); // a slow release, not a flick
+  await page.mouse.up();
+  await expect(chat).toHaveAttribute("aria-hidden", "false");
+
+  // Grab the handle and slide it away: it closes.
+  await page.waitForTimeout(400);
+  const hd = (await chat.locator(".chat-handle").boundingBox())!;
+  await page.mouse.move(hd.x + hd.width / 2, hd.y + hd.height / 2);
+  await page.mouse.down();
+  for (let i = 1; i <= 10; i++) {
+    await page.mouse.move(hd.x + hd.width / 2 + (wide ? i * 30 : 0), hd.y + hd.height / 2 + (wide ? 0 : i * 40));
+  }
+  await page.mouse.up();
+  await expect(chat).toHaveAttribute("aria-hidden", "true");
+
+  // A short drag snaps back open.
+  await opener.click();
+  await expect(chat).toHaveAttribute("aria-hidden", "false");
+  await page.waitForTimeout(400);
+  const hd2 = (await chat.locator(".chat-handle").boundingBox())!;
+  await page.mouse.move(hd2.x + hd2.width / 2, hd2.y + hd2.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(hd2.x + hd2.width / 2 + (wide ? 30 : 0), hd2.y + hd2.height / 2 + (wide ? 0 : 30));
+  await page.waitForTimeout(150);
+  await page.mouse.up();
+  await expect(chat).toHaveAttribute("aria-hidden", "false");
+  expect(errors).toEqual([]);
+});
+
+test("chapter names follow the contents list when files and chapters don't line up", async ({ page }) => {
+  const errors = watchErrors(page);
+  await page.goto("/");
+  await page.getByLabel("Choose EPUB files").setInputFiles(path.resolve("samples", "split.epub"));
+  await page.getByRole("button", { name: /Open Split Chapters/ }).click({ timeout: 20_000 });
+  const title = page.locator(".reader-title");
+  const frame = page.frameLocator(".viewer iframe").first();
+  await expect(frame.locator("body")).toContainText(/\w{4,}/, { timeout: 20_000 });
+
+  const contents = page.getByRole("button", { name: "Contents" });
+  const go = async (name: string) => {
+    await contents.click();
+    await page.locator(".toc-item", { hasText: name }).click();
+  };
+  await go("Chapter One");
+  await expect(title).toContainText("Chapter One");
+  // the second file of chapter one has no contents entry: it's still chapter one
+  const turn = page.locator(".turn-edge").last();
+  for (let i = 0; i < 40 && !(await frame.locator("body").textContent())!.includes("carries on"); i++) await turn.click();
+  await expect(title).toContainText("Chapter One");
+  // two chapters share a file: each is named where it starts
+  await go("Chapter Three");
+  await expect(title).toContainText("Chapter Three");
+  await go("Chapter Two");
+  await expect(title).toContainText("Chapter Two");
+  await page.locator(".ask-btn, .ask-tab").filter({ visible: true }).first().click();
+  await expect(page.locator(".quick")).toContainText("Summarize Chapter Two");
+  expect(errors).toEqual([]);
+});
+
+test("the ⋯ menu marks a book read (green check) and deletes it", async ({ page }) => {
+  const errors = watchErrors(page);
+  await addSample(page);
+  await expect(page.getByRole("button", { name: "Add EPUB from Files" })).toContainText("Add book");
+  const tile = page.locator(".tile", { has: page.getByRole("button", { name: /Open The Light at Gull Point/ }) });
+  await expect(tile.locator(".read-badge")).toHaveCount(0);
+  await tile.getByRole("button", { name: /More options/ }).click();
+  await page.getByRole("menuitem", { name: "Mark as read" }).click();
+  await expect(tile.locator(".read-badge")).toBeVisible();
+  await expect(tile).toContainText("Finished");
+
+  // tapping elsewhere closes the menu without doing anything
+  await tile.getByRole("button", { name: /More options/ }).click();
+  await expect(page.getByRole("menu")).toBeVisible();
+  await page.locator("h1").click();
+  await expect(page.getByRole("menu")).toHaveCount(0);
+
+  page.once("dialog", (d) => d.accept());
+  await tile.getByRole("button", { name: /More options/ }).click();
+  await page.getByRole("menuitem", { name: "Delete" }).click();
+  await expect(page.getByRole("button", { name: /Open The Light at Gull Point/ })).toHaveCount(0);
+  expect(errors).toEqual([]);
 });

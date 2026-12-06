@@ -16,6 +16,7 @@ export interface BookRec {
   chapterFraction?: number; // how far through that chapter, 0..1
   locations?: string;    // epub.js locations JSON (for % and the slider)
   chapterCount: number;  // readable chapters
+  finished?: boolean;    // marked as read from the library
 }
 
 export interface StoredImage { type: string; bytes: ArrayBuffer }
@@ -69,6 +70,7 @@ export interface ChatRec {
   model?: string;
   thoughtHarder?: boolean;
   error?: boolean;
+  sources?: { id: number; chapterIndex: number; chapterTitle: string; text: string }[]; // the passages it cites
 }
 
 export interface SpendRec {

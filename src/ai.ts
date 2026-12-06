@@ -96,7 +96,11 @@ async function logSpend(book: BookRec, kind: "question" | "summary", r: Result) 
 
 /* ---------- what the AI may see ---------- */
 
-export interface Position { chapterIndex: number; fraction: number } // fraction = end of the visible page
+export interface Position {
+  chapterIndex: number;
+  fraction: number; // end of the visible page
+  title?: string;   // the chapter's name as the book's contents list gives it, where the reader is now
+}
 
 // Chapters go by their own titles: section numbers count cover and title pages, so they mislead.
 function label(c: ChapterRec) {
@@ -111,6 +115,9 @@ function lastWords(text: string, n: number) {
   const words = text.split(/(\s+)/);
   return words.length / 2 > n ? "…" + words.slice(-n * 2).join("") : text;
 }
+
+/** A numbered excerpt the AI saw, so an answer's [n] can open the place it came from. */
+export interface Source { id: number; chapterIndex: number; chapterTitle: string; text: string }
 
 export function currentChapter(chapters: ChapterRec[], pos: Position) {
   return chapters.filter((c) => c.index <= pos.chapterIndex).pop() ?? chapters[0];
@@ -144,6 +151,14 @@ function buildContext(o: BuildOpts) {
   if (!o.wholeChapter && shownStart > 500) pool.push(...chunk(curVisible.slice(0, shownStart), cur.index, label(cur)));
   const passages = o.query ? bm25(pool, o.query, 6) : [];
 
+  // Every excerpt gets a number the answer can cite as [n]; the app turns those into source links.
+  const sources: Source[] = [];
+  const tag = (chapterIndex: number, text: string) => {
+    const c = o.chapters.find((x) => x.index === chapterIndex) ?? cur;
+    const id = sources.push({ id: sources.length + 1, chapterIndex, chapterTitle: c.title, text });
+    return `<passage id="${id}" chapter="${label(c)}">\n${text}\n</passage>`;
+  };
+
   const sums = [...before, ...after]
     .filter((c) => o.summaries.has(c.index))
     .map((c) => `${label(c)}: ${o.summaries.get(c.index)}`);
@@ -155,11 +170,11 @@ function buildContext(o: BuildOpts) {
   ];
   if (sums.length) parts.push(`<chapter_summaries>\n${sums.join("\n")}\n</chapter_summaries>`);
   if (passages.length)
-    parts.push(`<relevant_passages>\n${passages.map((p) => `[${p.chapterLabel}]\n${p.text}`).join("\n\n---\n\n")}\n</relevant_passages>`);
+    parts.push(`<relevant_passages>\n${passages.map((p) => tag(p.chapterIndex, p.text)).join("\n")}\n</relevant_passages>`);
   parts.push(
-    `<current_text chapter="${label(cur)}">\n${currentText}\n</current_text>`,
+    `<current_text chapter="${label(cur)}">\n${chunk(currentText, cur.index, label(cur)).map((p) => tag(cur.index, p.text)).join("\n")}\n</current_text>`,
   );
-  return { context: parts.join("\n\n"), cur };
+  return { context: parts.join("\n\n"), cur, sources };
 }
 
 function systemPrompt(book: BookRec, spoilerSafe: boolean) {
@@ -169,6 +184,7 @@ function systemPrompt(book: BookRec, spoilerSafe: boolean) {
     spoilerSafe
       ? "Spoiler-safe mode is on: the reader has only read up to their current position. Never reveal or hint at anything that happens later, even if you know this book well. If the answer depends on later events, say it hasn't been revealed yet."
       : "Spoiler-safe mode is off: the reader is happy to hear about any part of the book.",
+    "Cite your sources: right after a sentence that uses a passage, add that passage's id in square brackets, like [3] or [2, 5]. Only use ids from the passages in the latest message. Don't cite the chapter summaries.",
     "Keep answers short and conversational, usually under 150 words, unless they ask for more. Plain prose; use a short list only when listing several things. No headings.",
   ].join("\n\n");
 }
@@ -232,7 +248,7 @@ export async function prepare(o: AskOpts) {
   const s = await getSettings();
   const model = o.thinkHarder || s.defaultModel === "sonnet" ? MODELS.sonnet : MODELS.haiku;
   const summaries = await loadSummaries(o.book.id);
-  const { context } = buildContext({
+  const { context, sources } = buildContext({
     book: o.book,
     chapters: o.chapters,
     summaries,
@@ -255,7 +271,7 @@ export async function prepare(o: AskOpts) {
   const messages: Msg[] = [...prior, { role: "user", content: latest }];
   const system = systemPrompt(o.book, s.spoilerSafe);
   const chars = system.length + messages.reduce((a, m) => a + (typeof m.content === "string" ? m.content.length : 0), 0);
-  return { model, system, messages, estimate: estimate(model, chars, model === MODELS.sonnet ? 900 : 500) };
+  return { model, system, messages, sources, estimate: estimate(model, chars, model === MODELS.sonnet ? 900 : 500) };
 }
 
 export async function ask(book: BookRec, p: Awaited<ReturnType<typeof prepare>>, onText: (t: string) => void) {

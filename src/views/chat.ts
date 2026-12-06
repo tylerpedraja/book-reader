@@ -11,14 +11,34 @@ function shortTitle(t?: string) {
   return s.length > 32 ? s.slice(0, 30).trimEnd() + "…" : s;
 }
 
-function md(text: string) {
-  return DOMPurify.sanitize(marked.parse(text, { async: false, breaks: true }) as string);
+type Src = NonNullable<ChatRec["sources"]>[number];
+const CITE = /\s?\[(\d+(?:\s*,\s*\d+)*)\]/g;
+
+/** Markdown to safe HTML, with each [n] turned into a small source button. */
+function md(text: string, sources: Src[] = []) {
+  const byId = new Map(sources.map((s) => [s.id, s]));
+  const html = DOMPurify.sanitize(marked.parse(text, { async: false, breaks: true }) as string);
+  return html.replace(CITE, (_m, ids: string) =>
+    ids.split(",").map((x) => byId.get(Number(x.trim()))).filter((s): s is Src => !!s).map((s) =>
+      `<button type="button" class="cite" data-src="${s.id}" aria-label="Source: ${escapeAttr(s.chapterTitle)}">${s.id}</button>`,
+    ).join(""));
+}
+const escapeAttr = (s: string) => s.replace(/[&"<>]/g, (c) => ({ "&": "&amp;", '"': "&quot;", "<": "&lt;", ">": "&gt;" })[c]!);
+
+/** Only the passages an answer actually cites are kept with it. */
+function citedSources(text: string, all: Src[]) {
+  const ids = new Set([...text.matchAll(CITE)].flatMap((m) => m[1].split(",").map((x) => Number(x.trim()))));
+  return all.filter((s) => ids.has(s.id));
 }
 
 export interface ChatPanel {
   el: HTMLElement;
   open(quote?: string): void;
   close(): void;
+  /** Start sliding the closed panel out with a finger (from the tab or button that opens it). */
+  dragOpen(e: PointerEvent): void;
+  /** True for a moment after a slide ends, so the tap that ended it doesn't also count. */
+  justDragged(): boolean;
   isOpen(): boolean;
   askNow(question: string, quote?: string): void;
 }
@@ -28,6 +48,8 @@ export async function createChat(opts: {
   chapters: ChapterRec[];
   getPos: () => Position;
   onOpenChange: (open: boolean) => void;
+  /** Open the place a cited passage came from. */
+  onCite?: (source: Src) => void;
 }): Promise<ChatPanel> {
   const { book, chapters } = opts;
   const d = await db();
@@ -39,7 +61,7 @@ export async function createChat(opts: {
   const list = h("div", { class: "chat-list", "aria-live": "polite" });
   const status = h("div", { class: "chat-status muted small" });
   const quoteBox = h("div", { class: "quote-chip", hidden: true });
-  const input = h("textarea", { id: "chat-q", rows: 1, placeholder: "Ask anything about the book…", enterkeyhint: "send" }) as HTMLTextAreaElement;
+  const input = h("textarea", { id: "chat-q", rows: 1, placeholder: "Ask anything…", enterkeyhint: "send" }) as HTMLTextAreaElement;
   const harder = h("input", { type: "checkbox", id: "chat-harder" }) as HTMLInputElement;
   const sendBtn = h("button", { type: "submit", class: "send-btn", "aria-label": "Send" }, icon("send", 18));
   const spoilerChip = h("button", { type: "button", class: "spoiler-chip" });
@@ -47,7 +69,7 @@ export async function createChat(opts: {
   async function refreshSpoilerChip() {
     const s = await getSettings();
     const cur = currentChapter(chapters, opts.getPos());
-    spoilerChip.replaceChildren(icon("shield", 14), s.spoilerSafe ? `Spoiler-safe · knows up to ${shortTitle(cur?.title)}` : "Spoilers allowed · knows the whole book");
+    spoilerChip.replaceChildren(icon("shield", 14), s.spoilerSafe ? `Spoiler-safe · knows up to ${shortTitle(opts.getPos().title ?? cur?.title)}` : "Spoilers allowed · knows the whole book");
     spoilerChip.classList.toggle("off", !s.spoilerSafe);
   }
   spoilerChip.addEventListener("click", async () => {
@@ -79,7 +101,12 @@ export async function createChat(opts: {
     }
     const body = h("div", { class: `msg-text${rec.error ? " error" : ""}` });
     if (rec.error) body.textContent = rec.text;
-    else body.innerHTML = md(rec.text);
+    else body.innerHTML = md(rec.text, rec.sources);
+    body.addEventListener("click", (e) => {
+      const b = (e.target as Element).closest<HTMLElement>(".cite");
+      const src = b && rec.sources?.find((s) => s.id === Number(b.dataset.src));
+      if (src) opts.onCite?.(src);
+    });
     return h("div", { class: "msg assistant" },
       body,
       rec.costUsd !== undefined && h("div", { class: "msg-meta" },
@@ -146,11 +173,11 @@ export async function createChat(opts: {
       try {
         const r = await ask(book, p, (chunk) => {
           acc += chunk;
-          if (!raf) raf = requestAnimationFrame(() => { raf = 0; live.innerHTML = md(acc); list.scrollTop = list.scrollHeight; });
+          if (!raf) raf = requestAnimationFrame(() => { raf = 0; live.innerHTML = md(acc, p.sources); list.scrollTop = list.scrollHeight; });
         });
         cancelAnimationFrame(raf);
         const text = r.refused ? "The AI declined to answer this one." : r.text || "(No answer came back.)";
-        const rec = await addRec({ bookId: book.id, role: "assistant", text, ts: Date.now(), costUsd: r.usd, model: r.model, thoughtHarder: harder.checked });
+        const rec = await addRec({ bookId: book.id, role: "assistant", text, ts: Date.now(), costUsd: r.usd, model: r.model, thoughtHarder: harder.checked, sources: citedSources(text, p.sources) });
         liveWrap.replaceWith(bubble(rec));
         harder.checked = false;
       } catch (e) {
@@ -197,7 +224,7 @@ export async function createChat(opts: {
     h("label", { class: "harder", for: "chat-harder" }, harder, "Think harder", h("span", { class: "muted" }, " (Sonnet, ~2¢)")),
   );
 
-  const curTitle = () => shortTitle(currentChapter(chapters, opts.getPos())?.title);
+  const curTitle = () => shortTitle(opts.getPos().title ?? currentChapter(chapters, opts.getPos())?.title);
   // Quick prompts follow what's selected: one word, a passage, or nothing.
   const quick = h("div", { class: "quick" });
   function paintQuick() {
@@ -221,7 +248,7 @@ export async function createChat(opts: {
     handle,
     h("div", { class: "chat-inner" },
       h("header", { class: "chat-head" },
-        h("h2", { class: "serif" }, "Ask about the book"),
+        h("h2", { class: "chat-title", "aria-label": "Ask about the book" }, icon("ai", 22)),
         h("button", { type: "button", class: "icon-btn chat-close", "aria-label": "Close chat", onclick: () => api.close() }, icon("close")),
       ),
       h("div", { class: "chat-tools" }, spoilerChip, quick),
@@ -230,20 +257,59 @@ export async function createChat(opts: {
       form,
     ),
   );
-  handle.addEventListener("click", () => api.close());
-
-  // Swipe the panel away (down on phones, right on wide screens)
-  let sx = 0, sy = 0, dragging = false;
+  // Grab the panel with a thumb and slide it: down on phones, right on wide screens.
+  // It follows the finger; let go past a third of the way (or flick) and it closes.
+  const wide = () => window.matchMedia("(min-width: 600px)").matches;
+  function drag(e: PointerEvent, fromOpen: boolean) {
+    const horiz = wide();
+    const size = horiz ? el.offsetWidth : el.offsetHeight;
+    const start = horiz ? e.clientX : e.clientY;
+    const base = fromOpen ? 0 : size;
+    let off = base, moved = false, lastT = e.timeStamp, lastP = start, v = 0;
+    const target = e.currentTarget as HTMLElement;
+    const move = (m: PointerEvent) => {
+      if (m.pointerId !== e.pointerId) return;
+      const p = horiz ? m.clientX : m.clientY;
+      if (!moved && Math.abs(p - start) < 6) return;
+      if (!moved) {
+        moved = true;
+        // capture only once it's a slide, so a plain tap still clicks what it hit
+        try { target.setPointerCapture(e.pointerId); } catch { /* not capturable */ }
+        el.style.transition = "none";
+        el.style.visibility = "visible";
+        el.classList.add("dragging");
+      }
+      off = Math.min(size, Math.max(0, base + p - start));
+      const dt = m.timeStamp - lastT;
+      if (dt > 0) v = (p - lastP) / dt;
+      lastT = m.timeStamp; lastP = p;
+      el.style.transform = horiz ? `translateX(${off}px)` : `translateY(${off}px)`;
+    };
+    const up = (u: PointerEvent) => {
+      if (u.pointerId !== e.pointerId) return;
+      window.removeEventListener("pointermove", move);
+      window.removeEventListener("pointerup", up);
+      window.removeEventListener("pointercancel", up);
+      if (!moved) return; // a plain tap: the element's own click handles it
+      if (u.timeStamp - lastT > 100) v = 0; // held still before letting go: not a flick
+      suppressClick = true;
+      setTimeout(() => (suppressClick = false), 0);
+      const shut = v > 0.5 || (v > -0.5 && off > size / 3);
+      el.style.transition = "";
+      el.style.transform = "";
+      el.style.visibility = "";
+      el.classList.remove("dragging");
+      if (shut) { if (isOpen) api.close(); } else if (!isOpen) api.open();
+    };
+    window.addEventListener("pointermove", move);
+    window.addEventListener("pointerup", up);
+    window.addEventListener("pointercancel", up);
+  }
+  let suppressClick = false;
+  handle.addEventListener("click", () => { if (!suppressClick) api.close(); });
   el.addEventListener("pointerdown", (e) => {
     if ((e.target as Element).closest("textarea,input,button:not(.chat-handle),a,.chat-list")) return;
-    sx = e.clientX; sy = e.clientY; dragging = true;
-  });
-  el.addEventListener("pointerup", (e) => {
-    if (!dragging) return;
-    dragging = false;
-    const dx = e.clientX - sx, dy = e.clientY - sy;
-    const wide = window.matchMedia("(min-width: 600px)").matches;
-    if ((wide && dx > 60 && Math.abs(dy) < dx) || (!wide && dy > 80 && Math.abs(dx) < dy)) api.close();
+    drag(e, true);
   });
 
   const api: ChatPanel = {
@@ -265,6 +331,8 @@ export async function createChat(opts: {
       opts.onOpenChange(false);
     },
     isOpen: () => isOpen,
+    dragOpen: (e: PointerEvent) => drag(e, false),
+    justDragged: () => suppressClick,
     askNow(question: string, q?: string) {
       api.open();
       send(question, q);

@@ -83,7 +83,8 @@ export async function importEpub(file: File, onProgress?: (msg: string) => void)
         bookId: id,
         index: item.index,
         order: chapters.length + 1,
-        title: titleFor(item.href) || heading.slice(0, 80) || `Section ${chapters.length + 1}`,
+        // a file with no contents entry of its own carries on the chapter before it
+        title: titleFor(item.href) || (toc.length ? chapters.at(-1)?.title : undefined) || heading.slice(0, 80) || `Section ${chapters.length + 1}`,
         text,
       });
     }

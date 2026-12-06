@@ -4,8 +4,9 @@ import { formatUsd, totals } from "../cost";
 import { cover, h, hideToast, icon, timeAgo, toast } from "../ui";
 
 function progressLabel(b: BookRec) {
+  if (b.finished) return "Finished";
   if (b.percent === undefined) return "Not started";
-  if (b.percent >= 0.995) return "Finished";
+  if (b.percent >= 0.995 || b.finished) return "Finished";
   return `${Math.round(b.percent * 100)}%`;
 }
 
@@ -44,7 +45,7 @@ export async function libraryView(root: HTMLElement) {
     },
   }) as HTMLInputElement;
 
-  const addButton = h("button", { class: "pill add-pill", onclick: () => fileInput.click(), "aria-label": "Add EPUB from Files" }, icon("plus", 16), "Add");
+  const addButton = h("button", { class: "pill add-pill", onclick: () => fileInput.click(), "aria-label": "Add EPUB from Files" }, icon("plus", 16), "Add book");
 
   // Filter the shelf by title or author as you type.
   const grid = h("div", { class: "grid" });
@@ -64,23 +65,65 @@ export async function libraryView(root: HTMLElement) {
   const recent = books.find((b) => b.lastOpened);
   const open = (b: BookRec) => (location.hash = `#/book/${encodeURIComponent(b.id)}`);
 
-  const tile = (b: BookRec) =>
-    h("div", { class: "tile" },
-      h("button", { class: "tile-open", onclick: () => open(b), "aria-label": `Open ${b.title}` }, cover(b.title, coverBlob(b))),
+  const isRead = (b: BookRec) => !!b.finished || (b.percent ?? 0) >= 0.995;
+
+  // ⋯ opens a small menu: Mark as read / Delete
+  let closeMenu: (() => void) | null = null;
+  function bookMenu(b: BookRec, anchor: HTMLElement) {
+    closeMenu?.();
+    const item = (label: string, ic: string, cls: string, act: () => void) =>
+      h("button", { class: `menu-item ${cls}`, role: "menuitem", onclick: () => { closeMenu?.(); act(); } }, icon(ic, 16), label);
+    const menu = h("div", { class: "menu", role: "menu", "aria-label": `Options for ${b.title}` },
+      item(isRead(b) ? "Mark as unread" : "Mark as read", "check", "", async () => {
+        const d = await db();
+        const cur = await d.get("books", b.id);
+        if (!cur) return;
+        const finished = !isRead(cur);
+        await d.put("books", { ...cur, finished, ...(finished ? {} : cur.percent !== undefined && cur.percent >= 0.995 ? { percent: 0.99 } : {}) });
+        libraryView(root);
+      }),
+      item("Delete", "trash", "danger", async () => {
+        if (confirm(`Delete “${b.title}” from this phone? Its chats and summaries go too. Spending history stays.`)) {
+          await deleteBook(b.id);
+          libraryView(root);
+        }
+      }),
+    );
+    const r = anchor.getBoundingClientRect();
+    menu.style.top = `${r.bottom + 4}px`;
+    menu.style.right = `${Math.max(8, window.innerWidth - r.right)}px`;
+    document.body.append(menu);
+    anchor.setAttribute("aria-expanded", "true");
+    const away = (e: Event) => { if (!menu.contains(e.target as Node) && e.target !== anchor && !anchor.contains(e.target as Node)) closeMenu?.(); };
+    setTimeout(() => document.addEventListener("pointerdown", away, true));
+    window.addEventListener("hashchange", () => closeMenu?.(), { once: true });
+    closeMenu = () => {
+      menu.remove();
+      anchor.setAttribute("aria-expanded", "false");
+      document.removeEventListener("pointerdown", away, true);
+      closeMenu = null;
+    };
+  }
+
+  const tile = (b: BookRec) => {
+    const more: HTMLElement = h("button", {
+      class: "icon-btn small-btn",
+      "aria-label": `More options for ${b.title}`,
+      "aria-haspopup": "menu",
+      "aria-expanded": "false",
+      onclick: () => (more.getAttribute("aria-expanded") === "true" ? closeMenu?.() : bookMenu(b, more)),
+    }, icon("more", 18));
+    return h("div", { class: "tile" },
+      h("button", { class: "tile-open", onclick: () => open(b), "aria-label": `Open ${b.title}` },
+        cover(b.title, coverBlob(b)),
+        isRead(b) && h("span", { class: "read-badge", "aria-label": "Read" }, icon("check", 14)),
+      ),
       h("div", { class: "tile-row" },
         h("span", { class: "muted small" }, progressLabel(b)),
-        h("button", {
-          class: "icon-btn small-btn",
-          "aria-label": `More options for ${b.title}`,
-          onclick: async () => {
-            if (confirm(`Remove “${b.title}” from this phone? Its chats and summaries go too. Spending history stays.`)) {
-              await deleteBook(b.id);
-              libraryView(root);
-            }
-          },
-        }, icon("more", 18)),
+        more,
       ),
     );
+  };
 
   root.replaceChildren(
     h("div", { class: "page library" },
@@ -112,7 +155,7 @@ export async function libraryView(root: HTMLElement) {
         books.length
           ? [grid, noMatch]
           : h("p", { class: "muted empty" },
-              "Tap + Add to choose a DRM-free EPUB from the Files app. Free classics: Project Gutenberg or Standard Ebooks. Books bought from Apple Books or Kindle are locked and won't open here."),
+              "Tap Add book to choose a DRM-free EPUB from the Files app. Free classics: Project Gutenberg or Standard Ebooks. Books bought from Apple Books or Kindle are locked and won't open here."),
       ),
       fileInput,
     ),

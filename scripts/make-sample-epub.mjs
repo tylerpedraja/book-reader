@@ -67,3 +67,37 @@ await build("Hostile Test Book", "samples/hostile.epub", { 0: `
 <img src="missing.png" onerror="parent.HACKED = 'onerror'" alt=""/>
 <svg xmlns="http://www.w3.org/2000/svg" onload="parent.HACKED = 'svg'"><script>parent.HACKED = "svg script"</script></svg>
 <p><a id="jslink" href="javascript:parent.HACKED = 'link'">link</a></p>` });
+
+// Chapters that don't line up with files, as in many real books: a cover with no contents
+// entry, one chapter split over two files, and two chapters sharing one file.
+{
+  const zip = new JSZip();
+  const para = (n) => Array.from({ length: n }, (_, i) => `<p>Line ${i + 1} of a long stretch of plain prose that fills the page and then some more words to make it wrap.</p>`).join("\n");
+  const page = (title, body) => `<?xml version="1.0" encoding="utf-8"?>
+<!DOCTYPE html><html xmlns="http://www.w3.org/1999/xhtml"><head><title>${title}</title></head><body>${body}</body></html>`;
+  const files = {
+    "cover.xhtml": page("Cover", `<h1>Split Chapters</h1><p>A test book whose chapters and files do not line up.</p>`),
+    "a.xhtml": page("One", `<h1>Chapter One</h1>${para(30)}`),
+    "a2.xhtml": page("One, continued", `<p>Chapter one carries on in a second file without a heading.</p>${para(30)}`),
+    "b.xhtml": page("Two and Three", `<h1 id="c2">Chapter Two</h1>${para(30)}<h1 id="c3">Chapter Three</h1>${para(30)}`),
+  };
+  zip.file("mimetype", "application/epub+zip", { compression: "STORE" });
+  zip.file("META-INF/container.xml", `<?xml version="1.0"?>
+<container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
+<rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles></container>`);
+  const ids = Object.keys(files);
+  zip.file("OEBPS/content.opf", `<?xml version="1.0" encoding="utf-8"?>
+<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="uid">
+<metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:identifier id="uid">urn:uuid:split-0001</dc:identifier>
+<dc:title>Split Chapters</dc:title><dc:creator>Test Author</dc:creator><dc:language>en</dc:language>
+<meta property="dcterms:modified">2026-12-06T00:00:00Z</meta></metadata>
+<manifest><item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>
+${ids.map((f, i) => `<item id="f${i}" href="${f}" media-type="application/xhtml+xml"/>`).join("\n")}</manifest>
+<spine>${ids.map((_, i) => `<itemref idref="f${i}"/>`).join("")}</spine></package>`);
+  zip.file("OEBPS/nav.xhtml", `<?xml version="1.0" encoding="utf-8"?>
+<!DOCTYPE html><html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops"><head><title>Contents</title></head>
+<body><nav epub:type="toc"><ol><li><a href="a.xhtml">Chapter One</a></li><li><a href="b.xhtml#c2">Chapter Two</a></li><li><a href="b.xhtml#c3">Chapter Three</a></li></ol></nav></body></html>`);
+  for (const [f, body] of Object.entries(files)) zip.file(`OEBPS/${f}`, body);
+  fs.writeFileSync("samples/split.epub", await zip.generateAsync({ type: "nodebuffer", mimeType: "application/epub+zip" }));
+  console.log("wrote samples/split.epub");
+}

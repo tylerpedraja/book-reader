@@ -26,7 +26,7 @@ http.createServer((req, res) => {
     const q = String(last).split("Question:").pop().trim().slice(0, 80);
     const text = isSummary
       ? "Mock summary: the keeper receives news, and things change."
-      : `**Mock answer** (${p.model}). You asked: “${q}”. The context had ${inputTokens.toLocaleString()} tokens and ${(String(last).match(/<relevant_passages>/) ? "some" : "no")} matching passages.`;
+      : `**Mock answer** (${p.model}). You asked: “${q}”. The context had ${inputTokens.toLocaleString()} tokens and ${(String(last).match(/<relevant_passages>/) ? "some" : "no")} matching passages.${String(last).includes('<passage id="1"') ? " The keeper keeps the light [1]." : ""}`;
     const words = text.split(/(?<= )/);
     res.writeHead(200, { ...cors, "content-type": "text/event-stream", "cache-control": "no-cache" });
     const send = (event, data) => res.write(`event: ${event}\ndata: ${JSON.stringify({ type: event, ...data })}\n\n`);

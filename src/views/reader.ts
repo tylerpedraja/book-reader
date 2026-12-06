@@ -33,6 +33,50 @@ export async function readerView(root: HTMLElement, bookId: string) {
   await book.ready;
   (book.spine as unknown as { hooks: { content: { register(f: (d: Document) => void): void } } }).hooks.content.register(sanitizeBookDoc);
 
+  /* The chapter you're in, by the book's own contents list: the last entry that starts at or
+     before the top of the page. Section files don't line up with chapters (one chapter can be
+     split over several files, or several chapters share one), so the stored per-file titles
+     can name the wrong chapter. */
+  interface TocEntry { label: string; spine: number; frag: string; order: number }
+  const tocEntries: TocEntry[] = [];
+  {
+    const walk = (items: { href: string; label: string; subitems?: unknown[] }[]) => {
+      for (const t of items) {
+        const [file, frag = ""] = t.href.split("#");
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        const sec = (book.spine as any).get(file) ?? (book.spine as any).get(decodeURIComponent(file));
+        if (sec && t.label?.trim()) tocEntries.push({ label: t.label.trim(), spine: sec.index, frag, order: tocEntries.length });
+        if (t.subitems?.length) walk(t.subitems as never);
+      }
+    };
+    try { walk(((await book.loaded.navigation).toc ?? []) as never); } catch { /* no contents list */ }
+  }
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const CFI = (ePub as any).CFI;
+  function chapterTitleAt(spineIndex: number, pageEndCfi?: string): string | undefined {
+    const before = tocEntries.filter((t) => t.spine <= spineIndex);
+    if (!before.length) return chapterFor(spineIndex)?.title;
+    const at = Math.max(...before.map((t) => t.spine));
+    const here = before.filter((t) => t.spine === at);
+    if (at < spineIndex || here.length === 1 || !pageEndCfi || !CFI) {
+      // the chapter began in an earlier file (take its last entry), or there's only one choice
+      return (at < spineIndex ? here[here.length - 1] : here[0]).label;
+    }
+    // several chapters in this file: the last one whose heading is on this page or before it
+    type Loaded = { sectionIndex: number; document: Document; cfiFromNode(n: Node): string };
+    const doc = (rendition.getContents() as unknown as Loaded[]).find((c) => c.sectionIndex === at);
+    let pick = here[0];
+    for (const t of here) {
+      const el = t.frag ? doc?.document.getElementById(t.frag) : null;
+      if (!t.frag) continue;
+      if (!el || !doc) break;
+      try {
+        if (new CFI().compare(doc.cfiFromNode(el), pageEndCfi) <= 0) pick = t; else break;
+      } catch { break; }
+    }
+    return pick.label;
+  }
+
   const pos: Position = { chapterIndex: bookRec.chapterIndex ?? chapters[0]?.index ?? 0, fraction: bookRec.chapterFraction ?? 0 };
   const chapterFor = (spineIndex: number) => chapters.filter((c) => c.index <= spineIndex).pop();
 
@@ -56,10 +100,20 @@ export async function readerView(root: HTMLElement, bookId: string) {
     chapters,
     getPos: () => pos,
     onOpenChange: (open) => { shell.classList.toggle("chat-open", open); if (open) search.close(); },
+    // A cited passage opens where it is in the book, in the same temporary view as search results.
+    onCite: (src) => {
+      const firstPara = src.text.split(/\n\n+/)[0].replace(/\s+/g, " ").trim();
+      const term = firstPara.split(" ").slice(0, 6).join(" ");
+      chat.close();
+      peekAt({ bookId, bookTitle: bookRec.title, chapterIndex: src.chapterIndex, chapterTitle: src.chapterTitle, chapterOrder: 0, n: 0, before: "", match: term, after: "", ahead: false }, term, "Source");
+    },
   });
 
-  const askTab = h("button", { class: "ask-tab", "aria-label": "Slide out the chat", onclick: () => chat.open() },
-    icon("chat", 18), h("span", {}, "Ask"));
+  const askBtn = h("button", { class: "btn primary ask-btn", "aria-label": "Ask about the book", onclick: () => { if (!chat.justDragged()) chat.open(); } }, icon("ai", 24));
+  askBtn.addEventListener("pointerdown", (e) => chat.dragOpen(e));
+  const askTab = h("button", { class: "ask-tab", "aria-label": "Ask about the book", onclick: () => { if (!chat.justDragged()) chat.open(); } },
+    icon("ai", 24));
+  askTab.addEventListener("pointerdown", (e) => chat.dragOpen(e));
   const search = createSearchPanel({
     bookId,
     onJump: (hit, term) => peekAt(hit, term),
@@ -82,7 +136,7 @@ export async function readerView(root: HTMLElement, bookId: string) {
     stage,
     h("footer", { class: "bar bottom" },
       h("div", { class: "progress" }, slider, posLabel),
-      h("button", { class: "btn primary ask-btn", onclick: () => chat.open() }, icon("chat", 18), "Ask about the book"),
+      askBtn,
     ),
     selBar,
     popover,
@@ -185,6 +239,7 @@ export async function readerView(root: HTMLElement, bookId: string) {
   }) => {
     selBar.hidden = true;
     pos.chapterIndex = loc.end.index;
+    pos.title = chapterTitleAt(loc.start.index, loc.end.index === loc.start.index ? (loc.end as { cfi?: string }).cfi : undefined);
     pos.fraction = loc.end.displayed.total ? loc.end.displayed.page / loc.end.displayed.total : 0;
     bookRec.cfi = loc.start.cfi;
     bookRec.chapterIndex = pos.chapterIndex;
@@ -193,7 +248,7 @@ export async function readerView(root: HTMLElement, bookId: string) {
     const ch = chapterFor(loc.start.index);
     titleEl.replaceChildren(
       h("span", { class: "strong" }, bookRec.title),
-      ch ? h("span", { class: "muted" }, ` · ${ch.title}`) : "",
+      pos.title ?? ch?.title ? h("span", { class: "muted" }, ` · ${pos.title ?? ch?.title}`) : "",
     );
     posLabel.dataset.cfi = loc.start.cfi; // tests use it to see the page changed
     posLabel.textContent = bookRec.percent !== undefined ? `${Math.round(bookRec.percent * 100)}%` : "";
@@ -312,10 +367,10 @@ export async function readerView(root: HTMLElement, bookId: string) {
   function showSelBar(text: string, clearSel: () => void, rect?: DOMRect, frame?: HTMLElement | null) {
     const clear = () => { clearSel(); selBar.hidden = true; clearSelection = null; };
     clearSelection = clear;
-    const btn = (label: string | (string | Node)[], onclick: () => void, cls = "sel-btn") =>
-      h("button", { class: cls, onclick }, ...(Array.isArray(label) ? label : [label]));
+    const btn = (label: string | (string | Node)[], onclick: () => void, cls = "sel-btn", name?: string) =>
+      h("button", { class: cls, onclick, ...(name ? { "aria-label": name } : {}) }, ...(Array.isArray(label) ? label : [label]));
     const main = () => selBar.replaceChildren(
-      btn([icon("chat", 16), "Ask about this"], () => { clear(); chat.open(text); }, "sel-btn strong"),
+      btn([icon("ai", 20)], () => { clear(); chat.open(text); }, "sel-btn strong sel-ai", "Ask about this"),
       btn("Explain", () => { clear(); chat.askNow("Explain this passage in plain words.", text); }),
       btn([icon("search", 16), "Find ›"], findMenu),
       btn("Copy", async () => { await navigator.clipboard?.writeText(text).catch(() => {}); clear(); toast("Copied"); }),
@@ -436,11 +491,18 @@ export async function readerView(root: HTMLElement, bookId: string) {
     } else {
       popover.replaceChildren(
         h("div", { class: "toc" },
-          chapters.map((c) =>
-            h("button", {
-              class: `toc-item${c.index === chapterFor(pos.chapterIndex)?.index ? " current" : ""}`,
-              onclick: () => { closePopover(); rendition.display(book.spine.get(c.index).href); },
-            }, c.title)),
+          tocEntries.length
+            // the book's own contents list, so chapters sharing a file each get a line
+            ? tocEntries.map((t) =>
+              h("button", {
+                class: `toc-item${t.label === pos.title ? " current" : ""}`,
+                onclick: () => { closePopover(); rendition.display(book.spine.get(t.spine).href + (t.frag ? `#${t.frag}` : "")); },
+              }, t.label))
+            : chapters.map((c) =>
+              h("button", {
+                class: `toc-item${c.index === chapterFor(pos.chapterIndex)?.index ? " current" : ""}`,
+                onclick: () => { closePopover(); rendition.display(book.spine.get(c.index).href); },
+              }, c.title)),
         ),
       );
     }
@@ -460,7 +522,7 @@ export async function readerView(root: HTMLElement, bookId: string) {
   }
 
   // Tapping a Find result opens a temporary copy of the book there; your place stays put.
-  async function peekAt(hit: Hit, term: string) {
+  async function peekAt(hit: Hit, term: string, kind?: "Search result" | "Source") {
     shell.classList.add("peeking");
     await openPeek({
       host: shell,
@@ -470,6 +532,7 @@ export async function readerView(root: HTMLElement, bookId: string) {
       fontSize: (await getSettings()).fontSize,
       uniform: (await getSettings()).uniformStyle,
       sameBook: hit.bookId === bookId,
+      kind,
       onReadHere: (cfi) => jumpTo(hit, term, hit.bookId === bookId ? cfi : undefined),
       onClose: () => shell.classList.remove("peeking"),
     }).catch((e) => { console.error("peek failed", e); shell.classList.remove("peeking"); });

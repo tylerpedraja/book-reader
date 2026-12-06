@@ -12,7 +12,9 @@ export async function locate(book: Book, chapterIndex: number, n: number, term: 
   };
   try {
     await section.load(book.load.bind(book));
-    const found = section.find(term);
+    let found = section.find(term);
+    // a long phrase can straddle italics or a line break in the page; try its first words
+    if (!found.length) found = section.find(term.split(" ").slice(0, 3).join(" "));
     return { cfi: found[Math.min(n, found.length - 1)]?.cfi, href: section.href };
   } catch (e) {
     console.warn("find failed", e);
@@ -37,6 +39,7 @@ export async function openPeek(opts: {
   fontSize: number;
   uniform: boolean;
   sameBook: boolean;
+  kind?: "Search result" | "Source";
   onReadHere: (cfi: string | undefined) => void; // move your real place here
   onClose: () => void;
 }) {
@@ -66,7 +69,7 @@ export async function openPeek(opts: {
   const el = h("section", { class: "peek", role: "dialog", "aria-label": "Search result, opened temporarily" },
     h("header", { class: "peek-bar" },
       h("div", { class: "peek-title" },
-        h("span", { class: "peek-badge" }, icon("search", 14), "Search result"),
+        h("span", { class: "peek-badge" }, icon(opts.kind === "Source" ? "book" : "search", 14), opts.kind ?? "Search result"),
         h("span", { class: "peek-where" }, `${opts.sameBook ? "" : `${opts.hit.bookTitle} · `}${opts.hit.chapterTitle}`),
       ),
       h("button", { class: "btn small", onclick: () => { const c = current; close(); opts.onReadHere(c); } },
