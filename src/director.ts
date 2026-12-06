@@ -75,8 +75,9 @@ export function createDirector(book: BookRec, chapterTitle: (section: number) =>
   // "tone2": directions that know who is speaking (older ones didn't)
   const keyOf = (text: string) => `${book.id}|tone2|${hash(text)}`;
   const castKey = `cast|${book.id}`;
-  let cast: Character[] | undefined;
-  const loadCast = async () => (cast ??= ((await (await db()).get("kv", castKey)) as Character[] | undefined) ?? []);
+  // one shared list, loaded once (two calls at the same time must not each get their own copy)
+  let cast: Promise<Character[]> | undefined;
+  const loadCast = () => (cast ??= db().then(async (d) => ((await d.get("kv", castKey)) as Character[] | undefined) ?? []));
 
   /** Directions for passage `i` of a section's passages (and, in the same call, a few after it). */
   async function get(section: number, texts: string[], i: number): Promise<Directed> {
