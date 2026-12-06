@@ -266,15 +266,16 @@ export async function createChat(opts: {
     const start = horiz ? e.clientX : e.clientY;
     const base = fromOpen ? 0 : size;
     let off = base, moved = false, lastT = e.timeStamp, lastP = start, v = 0;
-    const target = e.currentTarget as HTMLElement;
+    // Hold on to the finger even when it moves over the page (an iframe would swallow the moves).
+    // Capture on the exact element touched, so a plain tap still clicks it.
+    const grabbed = e.target as Element;
+    try { grabbed.setPointerCapture(e.pointerId); } catch { /* not capturable */ }
     const move = (m: PointerEvent) => {
       if (m.pointerId !== e.pointerId) return;
       const p = horiz ? m.clientX : m.clientY;
       if (!moved && Math.abs(p - start) < 6) return;
       if (!moved) {
         moved = true;
-        // capture only once it's a slide, so a plain tap still clicks what it hit
-        try { target.setPointerCapture(e.pointerId); } catch { /* not capturable */ }
         el.style.transition = "none";
         el.style.visibility = "visible";
         el.classList.add("dragging");
