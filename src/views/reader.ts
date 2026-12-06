@@ -141,8 +141,8 @@ export async function readerView(root: HTMLElement, bookId: string) {
     stage,
     h("footer", { class: "bar bottom" },
       h("div", { class: "progress" }, slider, posLabel),
-      askBtn,
     ),
+    askBtn,
     selBar,
     popover,
     askTab,
@@ -467,7 +467,6 @@ export async function readerView(root: HTMLElement, bookId: string) {
     if (shell.classList.contains("immersive") === on) return;
     shell.classList.toggle("immersive", on);
     try { localStorage.setItem("reader.immersive", on ? "1" : ""); } catch { /* private mode */ }
-    requestAnimationFrame(() => (rendition as unknown as { resize(): void }).resize());
   };
 
   // Taps: left third back, right third forward, middle shows/hides the bars, and closes overlays.
@@ -483,12 +482,20 @@ export async function readerView(root: HTMLElement, bookId: string) {
     const r = stage.getBoundingClientRect();
     const rel = (x - r.left) / r.width;
     const y = (frame?.getBoundingClientRect().top ?? 0) + e.clientY;
-    const relY = (y - r.top) / r.height;
+    const vr = viewer.getBoundingClientRect();
+    const relY = (y - vr.top) / vr.height;
     const immersive = shell.classList.contains("immersive");
     if (immersive && (relY < 0.12 || relY > 0.88)) setImmersive(false);
     else if (rel < 0.3) prev();
     else if (rel > 0.7) next();
     else setImmersive(!immersive);
+  });
+  // The margins above and below the text (where the bars sit) are outside the book's page:
+  // a tap there brings the bars back.
+  stage.addEventListener("click", (e) => {
+    if (e.target !== stage || !shell.classList.contains("immersive")) return;
+    const vr = viewer.getBoundingClientRect();
+    if (e.clientY < vr.top || e.clientY > vr.bottom) setImmersive(false);
   });
 
   // Swipes inside the page

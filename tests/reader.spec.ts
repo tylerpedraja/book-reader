@@ -486,13 +486,13 @@ test("the ⋯ menu marks a book read (green check) and deletes it", async ({ pag
   expect(errors).toEqual([]);
 });
 
-test("tap the middle for a full-screen page; tap the top or bottom to bring the bars back", async ({ page }) => {
+test("tap the middle to fade the bars away; the page doesn't move; Ask stays", async ({ page }) => {
   const errors = watchErrors(page);
   await addSample(page);
   await openBook(page);
   const iframe = page.locator(".viewer iframe").first();
   const tapAt = async (fx: number, fy: number) => {
-    const s = (await page.locator(".stage").boundingBox())!;
+    const s = (await page.locator(".viewer").boundingBox())!;
     const f = (await iframe.boundingBox())!;
     const x = s.x + s.width * fx - f.x, y = s.y + s.height * fy - f.y;
     await iframe.evaluate((fr: HTMLIFrameElement, [x, y]) => {
@@ -502,23 +502,35 @@ test("tap the middle for a full-screen page; tap the top or bottom to bring the 
   };
   const label = page.locator(".pos-label");
   const cfi = await label.getAttribute("data-cfi");
-  const h0 = (await page.locator(".viewer").boundingBox())!.height;
+  const box0 = await page.locator(".viewer").boundingBox();
+  const ask = page.locator(".ask-btn, .ask-tab").filter({ visible: true }).first();
+  await expect(ask).toBeVisible();
+
   await tapAt(0.5, 0.5);
   await expect(page.locator(".bar.top")).toBeHidden();
   await expect(page.locator(".bar.bottom")).toBeHidden();
-  await expect.poll(async () => (await page.locator(".viewer").boundingBox())!.height).toBeGreaterThan(h0 + 40);
-  await page.waitForTimeout(300);
-  await tapAt(0.5, 0.95); // the very bottom
+  await expect(page.locator(".reader.immersive .bar.top")).toHaveCSS("opacity", "0");
+  await expect(ask).toBeVisible();
+  await page.waitForTimeout(400);
+  expect(await page.locator(".viewer").boundingBox()).toEqual(box0); // nothing re-laid out
+  await expect(label).toHaveAttribute("data-cfi", cfi!);
+
+  // a tap in the empty margin below the text brings them back
+  const v = box0!;
+  await page.mouse.click(v.x + v.width / 2, v.y + v.height + 20);
   await expect(page.locator(".bar.bottom")).toBeVisible();
-  await expect(label).toHaveAttribute("data-cfi", cfi!); // no page turned
+  await expect(page.locator(".bar.top")).toBeVisible();
+  expect(await page.locator(".viewer").boundingBox()).toEqual(box0);
+
+  // and so does a tap at the very top of the text
   await tapAt(0.5, 0.5);
   await expect(page.locator(".bar.top")).toBeHidden();
   await page.waitForTimeout(300);
-  await tapAt(0.5, 0.04); // the very top
+  await tapAt(0.5, 0.04);
   await expect(page.locator(".bar.top")).toBeVisible();
+  await expect(label).toHaveAttribute("data-cfi", cfi!);
   expect(errors).toEqual([]);
 });
-
 test("read aloud: plays paragraph by paragraph, follows along, and keeps the audio", async ({ page }) => {
   const errors = watchErrors(page);
   // Test browsers here can't play sound: stand in for the speaker, each clip "plays" for 1 s.
