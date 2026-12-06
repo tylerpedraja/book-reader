@@ -1,0 +1,159 @@
+import { getSettings, saveSettings, type Settings } from "../db";
+import { makeBackup, restoreBackup, shareOrDownload } from "../backup";
+import { h, icon, timeAgo, toast } from "../ui";
+
+export async function settingsView(root: HTMLElement) {
+  const s = await getSettings();
+  const est = await navigator.storage?.estimate?.().catch(() => undefined);
+  const usedMb = est?.usage ? Math.round(est.usage / 1e6) : undefined;
+
+  const save = async (patch: Partial<Settings>) => {
+    await saveSettings(patch);
+  };
+
+  const keyInput = h("input", {
+    id: "key",
+    type: "password",
+    autocomplete: "off",
+    spellcheck: false,
+    placeholder: "sk-ant-…",
+    value: s.apiKey,
+    onchange: async () => {
+      await save({ apiKey: keyInput.value.trim() });
+      toast(keyInput.value.trim() ? "API key saved on this phone" : "API key removed");
+    },
+  }) as HTMLInputElement;
+
+  const money = (id: string, label: string, field: "weeklyLimit" | "monthlyLimit" | "askOver") =>
+    h("div", { class: "row" },
+      h("label", { for: id }, label),
+      h("div", { class: "money" },
+        h("span", { class: "muted" }, "$"),
+        h("input", {
+          id,
+          type: "number",
+          inputmode: "decimal",
+          min: 0,
+          step: 0.01,
+          value: s[field].toFixed(2),
+          onchange: (e: Event) => {
+            const v = Number((e.target as HTMLInputElement).value);
+            if (Number.isFinite(v) && v >= 0) save({ [field]: v });
+          },
+        }),
+      ),
+    );
+
+  const segmented = <T extends string>(name: string, options: [T, string][], current: T, onPick: (v: T) => void) => {
+    const wrap = h("div", { class: "segmented", role: "group", "aria-label": name });
+    const render = (cur: T) =>
+      wrap.replaceChildren(...options.map(([v, label]) =>
+        h("button", { type: "button", "aria-pressed": String(v === cur), onclick: () => { onPick(v); render(v); } }, label)));
+    render(current);
+    return wrap;
+  };
+
+  const spoiler = h("button", {
+    class: "switch",
+    role: "switch",
+    "aria-checked": String(s.spoilerSafe),
+    "aria-label": "Spoiler-safe answers",
+    onclick: async () => {
+      const v = spoiler.getAttribute("aria-checked") !== "true";
+      spoiler.setAttribute("aria-checked", String(v));
+      await save({ spoilerSafe: v });
+    },
+  }, h("span"));
+
+  const restoreInput = h("input", {
+    type: "file",
+    accept: ".json,application/json",
+    class: "visually-hidden",
+    "aria-label": "Choose a backup file",
+    onchange: async () => {
+      const f = restoreInput.files?.[0];
+      restoreInput.value = "";
+      if (!f) return;
+      try {
+        const n = await restoreBackup(f);
+        toast(`Restored ${n} book${n === 1 ? "" : "s"}`);
+        settingsView(root);
+      } catch (e) {
+        toast(e instanceof Error ? e.message : "Restore failed", 6000);
+      }
+    },
+  }) as HTMLInputElement;
+
+  root.replaceChildren(
+    h("div", { class: "page" },
+      h("header", { class: "page-head" },
+        h("div", { class: "head-left" },
+          h("a", { class: "icon-btn", href: "#/", "aria-label": "Back to library" }, icon("back", 22)),
+          h("h1", { class: "serif" }, "Settings"),
+        ),
+      ),
+
+      h("section", { class: "section" },
+        h("h2", { class: "label" }, "AI"),
+        h("div", { class: "card list" },
+          h("div", { class: "row stack" },
+            h("label", { for: "key" }, "Anthropic API key"),
+            keyInput,
+            h("p", { class: "muted small" }, "Create one at console.anthropic.com → API keys, and set a monthly spend limit there too. The key stays on this phone and is never included in backups."),
+          ),
+          h("div", { class: "row" },
+            h("span", {}, "Answers from"),
+            segmented("Default model", [["haiku", "Haiku ~0.2¢"], ["sonnet", "Sonnet ~2¢"]], s.defaultModel, (v) => save({ defaultModel: v })),
+          ),
+        ),
+      ),
+
+      h("section", { class: "section" },
+        h("h2", { class: "label" }, "Spending limits"),
+        h("div", { class: "card list" },
+          money("wk", "Warn me past, per week", "weeklyLimit"),
+          money("mo", "Warn me past, per month", "monthlyLimit"),
+          money("one", "Ask first if one question costs over", "askOver"),
+        ),
+      ),
+
+      h("section", { class: "section" },
+        h("h2", { class: "label" }, "Reading"),
+        h("div", { class: "card list" },
+          h("div", { class: "row" },
+            h("div", {}, h("div", {}, "Spoiler-safe answers"), h("div", { class: "muted small" }, "AI only sees what you’ve read")),
+            spoiler,
+          ),
+          h("div", { class: "row" },
+            h("span", {}, "Theme"),
+            segmented("Theme", [["paper", "Paper"], ["white", "White"], ["dark", "Dark"]], s.theme, (v) => save({ theme: v })),
+          ),
+        ),
+      ),
+
+      h("section", { class: "section" },
+        h("h2", { class: "label" }, `Backup${usedMb !== undefined ? ` · ${usedMb} MB on this phone` : ""}`),
+        h("div", { class: "button-row two" },
+          h("button", {
+            class: "btn",
+            onclick: async () => {
+              try {
+                toast("Preparing backup…", 0);
+                await shareOrDownload(await makeBackup());
+                await save({ lastBackup: Date.now() });
+                toast("Backup ready. Save it to Files or iCloud Drive.");
+              } catch (e) {
+                if ((e as Error).name !== "AbortError") toast("Backup failed", 5000);
+                else toast("Backup cancelled");
+              }
+            },
+          }, "Back up to Files"),
+          h("button", { class: "btn", onclick: () => restoreInput.click() }, "Restore"),
+          restoreInput,
+        ),
+        h("p", { class: "muted small" },
+          `Books, places, chats, summaries and spending. Deleting the Home Screen icon erases them, so back up now and then. ${s.lastBackup ? `Last backup: ${timeAgo(s.lastBackup)}.` : "No backup yet."}`),
+      ),
+    ),
+  );
+}

@@ -1,0 +1,28 @@
+{
+  "name": "book-reader",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {
+    "dev": "vite --host",
+    "dev:mock": "vite --mode mock --port 5180",
+    "build": "vite build",
+    "preview": "vite preview --host",
+    "typecheck": "tsc --noEmit",
+    "make:icons": "node scripts/make-icons.mjs",
+    "make:sample": "node scripts/make-sample-epub.mjs",
+    "mock-api": "node scripts/mock-api.mjs"
+  },
+  "dependencies": {
+    "@anthropic-ai/sdk": "^1.17.0",
+    "dompurify": "^3.5.1",
+    "epubjs": "^0.3.93",
+    "idb": "^8.0.4",
+    "jszip": "^3.10.2",
+    "marked": "^18.4.0"
+  },
+  "devDependencies": {
+    "typescript": "^5.9.3",
+    "vite": "^8.4.1"
+  }
+}

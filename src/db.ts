@@ -1,0 +1,142 @@
+import { openDB, type DBSchema, type IDBPDatabase } from "idb";
+
+export interface BookRec {
+  id: string;
+  title: string;
+  author: string;
+  file: Blob;            // the EPUB itself
+  cover?: Blob;
+  addedAt: number;
+  lastOpened?: number;
+  cfi?: string;          // reading position
+  percent?: number;      // 0..1
+  chapterIndex?: number; // spine index at the reading position
+  chapterFraction?: number; // how far through that chapter, 0..1
+  locations?: string;    // epub.js locations JSON (for % and the slider)
+  chapterCount: number;  // readable chapters
+}
+
+export interface ChapterRec {
+  bookId: string;
+  index: number;   // spine index
+  order: number;   // 1-based position among readable chapters
+  title: string;
+  text: string;
+}
+
+export interface SummaryRec {
+  bookId: string;
+  index: number;   // spine index
+  text: string;
+  createdAt: number;
+}
+
+export interface ChatRec {
+  id?: number;
+  bookId: string;
+  role: "user" | "assistant";
+  text: string;
+  quote?: string;
+  ts: number;
+  costUsd?: number;
+  model?: string;
+  thoughtHarder?: boolean;
+  error?: boolean;
+}
+
+export interface SpendRec {
+  id?: number;
+  ts: number;
+  bookId: string;
+  bookTitle: string;
+  kind: "question" | "summary";
+  model: string;
+  inputTokens: number;
+  outputTokens: number;
+  cacheReadTokens: number;
+  cacheWriteTokens: number;
+  usd: number;
+  estimatedPrice: boolean; // true when the model wasn't in the price table
+}
+
+interface Schema extends DBSchema {
+  books: { key: string; value: BookRec };
+  chapters: { key: [string, number]; value: ChapterRec; indexes: { byBook: string } };
+  summaries: { key: [string, number]; value: SummaryRec; indexes: { byBook: string } };
+  chats: { key: number; value: ChatRec; indexes: { byBook: string } };
+  spend: { key: number; value: SpendRec; indexes: { byTs: number } };
+  kv: { key: string; value: unknown };
+}
+
+let dbp: Promise<IDBPDatabase<Schema>> | null = null;
+
+export function db() {
+  if (!dbp) {
+    dbp = openDB<Schema>("reader", 1, {
+      upgrade(d) {
+        d.createObjectStore("books", { keyPath: "id" });
+        d.createObjectStore("chapters", { keyPath: ["bookId", "index"] }).createIndex("byBook", "bookId");
+        d.createObjectStore("summaries", { keyPath: ["bookId", "index"] }).createIndex("byBook", "bookId");
+        d.createObjectStore("chats", { keyPath: "id", autoIncrement: true }).createIndex("byBook", "bookId");
+        d.createObjectStore("spend", { keyPath: "id", autoIncrement: true }).createIndex("byTs", "ts");
+        d.createObjectStore("kv");
+      },
+    });
+  }
+  return dbp;
+}
+
+export async function deleteBook(id: string) {
+  const d = await db();
+  const tx = d.transaction(["books", "chapters", "summaries", "chats"], "readwrite");
+  await tx.objectStore("books").delete(id);
+  for (const store of ["chapters", "summaries", "chats"] as const) {
+    const s = tx.objectStore(store);
+    for (const key of await s.index("byBook").getAllKeys(id)) await s.delete(key as never);
+  }
+  await tx.done;
+  // Spending records stay: they are the history of what was spent.
+}
+
+/* ---------- settings ---------- */
+
+export interface Settings {
+  apiKey: string;
+  defaultModel: "haiku" | "sonnet";
+  weeklyLimit: number;   // USD
+  monthlyLimit: number;  // USD
+  askOver: number;       // USD per question
+  spoilerSafe: boolean;
+  theme: "paper" | "white" | "dark";
+  fontSize: number;      // percent
+  lastBackup?: number;
+}
+
+export const DEFAULT_SETTINGS: Settings = {
+  apiKey: "",
+  defaultModel: "haiku",
+  weeklyLimit: 0.5,
+  monthlyLimit: 2,
+  askOver: 0.05,
+  spoilerSafe: true,
+  theme: "paper",
+  fontSize: 100,
+};
+
+let cached: Settings | null = null;
+
+export async function getSettings(): Promise<Settings> {
+  if (!cached) {
+    const stored = (await (await db()).get("kv", "settings")) as Partial<Settings> | undefined;
+    cached = { ...DEFAULT_SETTINGS, ...(stored ?? {}) };
+  }
+  return cached;
+}
+
+export async function saveSettings(patch: Partial<Settings>) {
+  const next = { ...(await getSettings()), ...patch };
+  cached = next;
+  await (await db()).put("kv", next, "settings");
+  document.documentElement.dataset.theme = next.theme;
+  return next;
+}

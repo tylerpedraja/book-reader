@@ -1,0 +1,100 @@
+import { db, getSettings, type SpendRec } from "../db";
+import { coverColor, h, icon } from "../ui";
+import { formatUsd, modelLabel, startOfMonth, totals } from "../cost";
+
+function group<T>(items: T[], key: (t: T) => string) {
+  const m = new Map<string, T[]>();
+  for (const i of items) m.set(key(i), [...(m.get(key(i)) ?? []), i]);
+  return m;
+}
+const sum = (rs: SpendRec[]) => rs.reduce((a, r) => a + r.usd, 0);
+
+export async function spendingView(root: HTMLElement) {
+  const s = await getSettings();
+  const t = await totals();
+  const month = t.monthRecs;
+  const all = (await (await db()).getAll("spend")).sort((a, b) => b.ts - a.ts);
+  const monthName = new Date().toLocaleString(undefined, { month: "long" });
+
+  const tile = (label: string, value: number, limit: number) =>
+    h("div", { class: "card stat" },
+      h("div", { class: "muted small" }, label),
+      h("div", { class: "stat-value" }, formatUsd(value)),
+      h("div", { class: "bar-track" }, h("div", { class: `bar-fill${value > limit ? " over" : ""}`, style: `width:${Math.min(100, (value / limit) * 100)}%` })),
+      h("div", { class: "muted small" }, `of ${formatUsd(limit)} limit`),
+    );
+
+  const row = (title: string, sub: string, value: number) =>
+    h("div", { class: "row" }, h("div", {}, h("div", {}, title), h("div", { class: "muted small" }, sub)), h("div", { class: "strong" }, formatUsd(value)));
+
+  const questions = month.filter((r) => r.kind === "question");
+  const byModel = group(questions, (r) => modelLabel(r.model));
+  const summaries = month.filter((r) => r.kind === "summary");
+  const byBook = [...group(month, (r) => r.bookTitle)].sort((a, b) => sum(b[1]) - sum(a[1]));
+
+  const details = h("div", { class: "card list", hidden: true });
+  const showEvery = () => {
+    details.replaceChildren(
+      ...(all.length
+        ? all.slice(0, 200).map((r) =>
+            row(
+              `${r.kind === "summary" ? "Chapter summary" : "Question"} · ${modelLabel(r.model)}${r.estimatedPrice ? " (est.)" : ""}`,
+              `${new Date(r.ts).toLocaleString(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })} · ${r.bookTitle} · ${r.inputTokens.toLocaleString()} in / ${r.outputTokens.toLocaleString()} out`,
+              r.usd,
+            ))
+        : [h("p", { class: "muted small pad" }, "Nothing spent yet.")]),
+    );
+    details.hidden = false;
+  };
+  const showMonths = () => {
+    const months = group(all, (r) => new Date(startOfMonthTs(r.ts)).toLocaleString(undefined, { month: "long", year: "numeric" }));
+    details.replaceChildren(
+      ...([...months].map(([m, rs]) => row(m, `${rs.filter((r) => r.kind === "question").length} questions`, sum(rs)))),
+    );
+    if (!months.size) details.replaceChildren(h("p", { class: "muted small pad" }, "Nothing spent yet."));
+    details.hidden = false;
+  };
+
+  root.replaceChildren(
+    h("div", { class: "page" },
+      h("header", { class: "page-head" },
+        h("div", { class: "head-left" },
+          h("a", { class: "icon-btn", href: "#/", "aria-label": "Back to library" }, icon("back", 22)),
+          h("h1", { class: "serif" }, "Spending"),
+        ),
+      ),
+      h("div", { class: "stats" }, tile("This week", t.week, s.weeklyLimit), tile(monthName, t.month, s.monthlyLimit)),
+      h("section", { class: "section" },
+        h("h2", { class: "label" }, "This month by kind"),
+        h("div", { class: "card list" },
+          [...byModel].map(([m, rs]) => row(`Questions · ${m}`, `${rs.length} question${rs.length === 1 ? "" : "s"} · avg ${formatUsd(sum(rs) / rs.length)}`, sum(rs))),
+          row("Chapter summaries", `${summaries.length} chapter${summaries.length === 1 ? "" : "s"} · made once, kept`, sum(summaries)),
+        ),
+      ),
+      byBook.length > 0 &&
+        h("section", { class: "section" },
+          h("h2", { class: "label" }, "This month by book"),
+          h("div", { class: "card list" },
+            byBook.map(([title, rs]) =>
+              h("div", { class: "row" },
+                h("div", { class: "row-left" }, h("span", { class: "swatch", style: `background:${coverColor(title)}` }), title),
+                h("div", { class: "strong" }, formatUsd(sum(rs))),
+              )),
+          ),
+        ),
+      h("section", { class: "section" },
+        h("div", { class: "button-row" },
+          h("button", { class: "btn", onclick: showEvery }, "Every question"),
+          h("button", { class: "btn", onclick: showMonths }, "Past months"),
+          h("a", { class: "btn", href: "#/settings" }, "Limits"),
+        ),
+        details,
+        h("p", { class: "muted small" }, "Worked out from each answer’s token count and Anthropic’s prices. Your Anthropic billing page is the official total."),
+      ),
+    ),
+  );
+}
+
+function startOfMonthTs(ts: number) {
+  return startOfMonth(new Date(ts));
+}

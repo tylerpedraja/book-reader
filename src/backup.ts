@@ -1,0 +1,79 @@
+import { db, saveSettings, getSettings } from "./db";
+
+async function blobToB64(b: Blob) {
+  const bytes = new Uint8Array(await b.arrayBuffer());
+  let s = "";
+  for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  return btoa(s);
+}
+function b64ToBlob(s: string, type: string) {
+  const bin = atob(s);
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  return new Blob([bytes], { type });
+}
+
+/** Everything except the API key, as one JSON file. */
+export async function makeBackup(): Promise<File> {
+  const d = await db();
+  const books = await Promise.all(
+    (await d.getAll("books")).map(async (b) => ({
+      ...b,
+      file: await blobToB64(b.file),
+      cover: b.cover ? { type: b.cover.type, data: await blobToB64(b.cover) } : undefined,
+    })),
+  );
+  const { apiKey: _omit, ...settings } = await getSettings();
+  const data = {
+    app: "reader",
+    version: 1,
+    exportedAt: new Date().toISOString(),
+    settings,
+    books,
+    chapters: await d.getAll("chapters"),
+    summaries: await d.getAll("summaries"),
+    chats: await d.getAll("chats"),
+    spend: await d.getAll("spend"),
+  };
+  const name = `reader-backup-${new Date().toISOString().slice(0, 10)}.json`;
+  return new File([JSON.stringify(data)], name, { type: "application/json" });
+}
+
+export async function shareOrDownload(file: File) {
+  const nav = navigator as Navigator & { canShare?: (d: unknown) => boolean };
+  if (nav.canShare?.({ files: [file] })) {
+    try {
+      await nav.share({ files: [file], title: file.name });
+      return;
+    } catch (e) {
+      if ((e as Error).name === "AbortError") throw e;
+    }
+  }
+  const url = URL.createObjectURL(file);
+  const a = Object.assign(document.createElement("a"), { href: url, download: file.name });
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 10_000);
+}
+
+export async function restoreBackup(file: File) {
+  const data = JSON.parse(await file.text());
+  if (data?.app !== "reader") throw new Error("That file isn't a Reader backup.");
+  const d = await db();
+  const tx = d.transaction(["books", "chapters", "summaries", "chats", "spend"], "readwrite");
+  for (const b of data.books ?? []) {
+    await tx.objectStore("books").put({
+      ...b,
+      file: b64ToBlob(b.file, "application/epub+zip"),
+      cover: b.cover ? b64ToBlob(b.cover.data, b.cover.type) : undefined,
+    });
+  }
+  for (const c of data.chapters ?? []) await tx.objectStore("chapters").put(c);
+  for (const s of data.summaries ?? []) await tx.objectStore("summaries").put(s);
+  for (const c of data.chats ?? []) await tx.objectStore("chats").put(c);
+  for (const s of data.spend ?? []) await tx.objectStore("spend").put(s);
+  await tx.done;
+  if (data.settings) await saveSettings({ ...data.settings, apiKey: (await getSettings()).apiKey });
+  return (data.books ?? []).length as number;
+}

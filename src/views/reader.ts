@@ -1,0 +1,275 @@
+import ePub, { type Rendition } from "epubjs";
+import { db, getSettings, saveSettings, type BookRec } from "../db";
+import { getChapters } from "../epub";
+import { ensureSummaries, type Position } from "../ai";
+import { createChat } from "./chat";
+import { h, icon, toast } from "../ui";
+
+const THEMES = {
+  paper: { body: { background: "#FBF8F3", color: "#1F1B16" }, a: { color: "#2F5D8A" } },
+  white: { body: { background: "#FFFFFF", color: "#1F1B16" }, a: { color: "#2F5D8A" } },
+  dark: { body: { background: "#1A1714", color: "#EDE6DA" }, a: { color: "#9CC0E6" } },
+};
+const FONT_CSS = "https://fonts.googleapis.com/css2?family=Literata:opsz,wght@7..72,400;7..72,600&display=swap";
+
+export async function readerView(root: HTMLElement, bookId: string) {
+  const d = await db();
+  const rec = await d.get("books", bookId);
+  if (!rec) {
+    location.hash = "#/";
+    return;
+  }
+  const bookRec: BookRec = rec;
+  const chapters = await getChapters(bookId);
+  const settings = await getSettings();
+
+  bookRec.lastOpened = Date.now();
+  await d.put("books", bookRec);
+
+  const book = ePub(await bookRec.file.arrayBuffer());
+  await book.ready;
+
+  const pos: Position = { chapterIndex: bookRec.chapterIndex ?? chapters[0]?.index ?? 0, fraction: bookRec.chapterFraction ?? 0 };
+  const chapterFor = (spineIndex: number) => chapters.filter((c) => c.index <= spineIndex).pop();
+
+  /* ---------- layout ---------- */
+  const titleEl = h("div", { class: "reader-title" });
+  const viewer = h("div", { class: "viewer" });
+  const stage = h("div", { class: "stage" }, viewer);
+  const slider = h("input", { type: "range", min: 0, max: 1000, value: 0, disabled: true, "aria-label": "Position in book", class: "slider" }) as HTMLInputElement;
+  const posLabel = h("span", { class: "muted small pos-label" }, "");
+  const selBar = h("div", { class: "sel-bar", hidden: true });
+  const popover = h("div", { class: "popover", hidden: true });
+
+  const shell = h("div", { class: "reader" });
+  const chat = await createChat({
+    book: bookRec,
+    chapters,
+    getPos: () => pos,
+    onOpenChange: (open) => shell.classList.toggle("chat-open", open),
+  });
+
+  const askTab = h("button", { class: "ask-tab", "aria-label": "Slide out the chat", onclick: () => chat.open() },
+    icon("chat", 18), h("span", {}, "Ask"));
+  const edgeZone = h("div", { class: "edge-zone", "aria-hidden": "true" });
+  const scrim = h("div", { class: "scrim", onclick: () => chat.close() });
+
+  shell.append(
+    h("header", { class: "bar top" },
+      h("a", { class: "icon-btn", href: "#/", "aria-label": "Back to library" }, icon("back", 22)),
+      titleEl,
+      h("button", { class: "icon-btn serif aa", "aria-label": "Text size and theme", onclick: () => togglePopover("aa") }, "Aa"),
+      h("button", { class: "icon-btn", "aria-label": "Contents", onclick: () => togglePopover("toc") }, icon("list")),
+    ),
+    stage,
+    h("footer", { class: "bar bottom" },
+      h("div", { class: "progress" }, slider, posLabel),
+      h("button", { class: "btn primary ask-btn", onclick: () => chat.open() }, icon("chat", 18), "Ask about the book"),
+    ),
+    selBar,
+    popover,
+    edgeZone,
+    askTab,
+    scrim,
+    chat.el,
+  );
+  root.replaceChildren(shell);
+
+  /* ---------- rendition ---------- */
+  const rendition: Rendition = book.renderTo(viewer, {
+    width: "100%",
+    height: "100%",
+    flow: "paginated",
+    spread: "auto",
+    minSpreadWidth: 600, // two pages side by side when the phone is opened out
+    allowScriptedContent: false,
+  } as never);
+  for (const [name, rules] of Object.entries(THEMES)) rendition.themes.register(name, rules);
+  rendition.themes.select(settings.theme);
+  rendition.themes.font("Literata, Georgia, serif");
+  rendition.themes.fontSize(`${settings.fontSize}%`);
+  rendition.hooks.content.register((contents: { addStylesheet: (u: string) => void }) => contents.addStylesheet(FONT_CSS));
+
+  if (bookRec.locations) book.locations.load(bookRec.locations);
+  await rendition.display(bookRec.cfi || undefined);
+
+  const enableSlider = () => {
+    slider.disabled = false;
+    const loc = rendition.currentLocation() as unknown as { start?: { percentage?: number } };
+    if (loc?.start?.percentage !== undefined) slider.value = String(Math.round(loc.start.percentage * 1000));
+  };
+  if (bookRec.locations) enableSlider();
+  else
+    // Working out page positions for the whole book takes a few seconds; do it in the background.
+    book.locations.generate(1200).then(async () => {
+      bookRec.locations = book.locations.save();
+      await d.put("books", { ...(await d.get("books", bookId))!, locations: bookRec.locations });
+      enableSlider();
+      const loc = rendition.currentLocation() as unknown as { start: { cfi: string } };
+      if (loc?.start) updatePercent(loc.start.cfi);
+    });
+
+  slider.addEventListener("change", () => {
+    const cfi = book.locations.cfiFromPercentage(Number(slider.value) / 1000);
+    if (cfi) rendition.display(cfi);
+  });
+
+  /* ---------- position tracking ---------- */
+  let saveTimer = 0;
+  let lastChapterIndex = pos.chapterIndex;
+
+  function updatePercent(cfi: string) {
+    if (!book.locations.length()) return;
+    const pct = book.locations.percentageFromCfi(cfi);
+    bookRec.percent = pct;
+    slider.value = String(Math.round(pct * 1000));
+  }
+
+  rendition.on("relocated", (loc: {
+    start: { cfi: string; index: number; displayed: { page: number; total: number } };
+    end: { index: number; displayed: { page: number; total: number } };
+  }) => {
+    selBar.hidden = true;
+    pos.chapterIndex = loc.end.index;
+    pos.fraction = loc.end.displayed.total ? loc.end.displayed.page / loc.end.displayed.total : 0;
+    bookRec.cfi = loc.start.cfi;
+    bookRec.chapterIndex = pos.chapterIndex;
+    bookRec.chapterFraction = pos.fraction;
+    updatePercent(loc.start.cfi);
+    const ch = chapterFor(loc.start.index);
+    titleEl.replaceChildren(
+      h("span", { class: "strong" }, bookRec.title),
+      ch ? h("span", { class: "muted" }, ` · ${ch.title}`) : "",
+    );
+    const { page, total } = loc.start.displayed;
+    const endPage = loc.end.index === loc.start.index ? loc.end.displayed.page : page;
+    posLabel.textContent = `${bookRec.percent !== undefined ? Math.round(bookRec.percent * 100) + "% · " : ""}${endPage > page ? `pp. ${page}–${endPage}` : `p. ${page}`} of ${total}`;
+    clearTimeout(saveTimer);
+    saveTimer = window.setTimeout(async () => {
+      const cur = (await d.get("books", bookId))!;
+      await d.put("books", { ...cur, cfi: bookRec.cfi, percent: bookRec.percent, chapterIndex: bookRec.chapterIndex, chapterFraction: bookRec.chapterFraction, lastOpened: Date.now() });
+    }, 600);
+
+    // Moving into a new chapter: quietly summarize the ones finished (Haiku, ~0.1¢ each).
+    if (pos.chapterIndex > lastChapterIndex) {
+      lastChapterIndex = pos.chapterIndex;
+      getSettings().then((s) => {
+        if (s.apiKey) ensureSummaries(bookRec, chapters, pos.chapterIndex).catch((e) => console.warn("summary failed", e));
+      });
+    }
+  });
+
+  /* ---------- page turning ---------- */
+  const next = () => rendition.next();
+  const prev = () => rendition.prev();
+
+  // Taps: left third back, right third forward, middle closes overlays.
+  rendition.on("click", (e: MouseEvent) => {
+    const target = e.target as Element | null;
+    if (target?.closest?.("a")) return;
+    const sel = (e.view as Window | null)?.getSelection?.();
+    if (sel && sel.toString().trim()) return;
+    if (!popover.hidden) return void (popover.hidden = true);
+    if (chat.isOpen()) return chat.close();
+    const frame = (e.view as Window | null)?.frameElement as HTMLElement | null;
+    const x = (frame?.getBoundingClientRect().left ?? 0) + e.clientX;
+    const r = stage.getBoundingClientRect();
+    const rel = (x - r.left) / r.width;
+    if (rel < 0.3) prev();
+    else if (rel > 0.7) next();
+  });
+
+  // Swipes inside the page
+  rendition.hooks.content.register((contents: { document: Document }) => {
+    let x0 = 0, y0 = 0;
+    contents.document.addEventListener("touchstart", (e) => { x0 = e.touches[0].clientX; y0 = e.touches[0].clientY; }, { passive: true });
+    contents.document.addEventListener("touchend", (e) => {
+      const dx = e.changedTouches[0].clientX - x0, dy = e.changedTouches[0].clientY - y0;
+      if (Math.abs(dx) > 50 && Math.abs(dx) > Math.abs(dy) * 1.5) (dx < 0 ? next : prev)();
+    }, { passive: true });
+  });
+
+  // Swipe in from the right edge to slide the chat out (wide screens)
+  let ex = 0;
+  edgeZone.addEventListener("pointerdown", (e) => { ex = e.clientX; edgeZone.setPointerCapture(e.pointerId); });
+  edgeZone.addEventListener("pointerup", (e) => { if (ex - e.clientX > 30) chat.open(); });
+
+  const onKey = (e: KeyboardEvent) => {
+    if ((e.target as Element).closest("input,textarea")) return;
+    if (e.key === "ArrowRight") next();
+    if (e.key === "ArrowLeft") prev();
+    if (e.key === "Escape") { chat.close(); popover.hidden = true; }
+  };
+  window.addEventListener("keydown", onKey);
+  rendition.on("keyup", onKey);
+
+  /* ---------- selection: ask about a passage ---------- */
+  rendition.on("selected", (_cfi: string, contents: { window: Window }) => {
+    const text = contents.window.getSelection()?.toString().trim() ?? "";
+    if (text.length < 2) return;
+    const clear = () => { contents.window.getSelection()?.removeAllRanges(); selBar.hidden = true; };
+    selBar.replaceChildren(
+      h("button", { class: "sel-btn strong", onclick: () => { clear(); chat.open(text); } }, icon("chat", 16), "Ask about this"),
+      h("button", { class: "sel-btn", onclick: () => { clear(); chat.askNow("Explain this passage in plain words.", text); } }, "Explain"),
+      h("button", { class: "sel-btn", onclick: async () => { await navigator.clipboard?.writeText(text).catch(() => {}); clear(); toast("Copied"); } }, "Copy"),
+    );
+    selBar.hidden = false;
+  });
+
+  /* ---------- Aa and contents ---------- */
+  function togglePopover(kind: "aa" | "toc") {
+    if (!popover.hidden && popover.dataset.kind === kind) return void (popover.hidden = true);
+    popover.dataset.kind = kind;
+    if (kind === "aa") {
+      const setSize = async (delta: number) => {
+        const s = await getSettings();
+        const size = Math.min(180, Math.max(70, s.fontSize + delta));
+        await saveSettings({ fontSize: size });
+        rendition.themes.fontSize(`${size}%`);
+        sizeLabel.textContent = `${size}%`;
+      };
+      const sizeLabel = h("span", { class: "muted" }, `${settings.fontSize}%`);
+      popover.replaceChildren(
+        h("div", { class: "pop-row" },
+          h("button", { class: "btn", "aria-label": "Smaller text", onclick: () => setSize(-10) }, h("span", { class: "serif", style: "font-size:14px" }, "A")),
+          sizeLabel,
+          h("button", { class: "btn", "aria-label": "Larger text", onclick: () => setSize(10) }, h("span", { class: "serif", style: "font-size:22px" }, "A")),
+        ),
+        h("div", { class: "pop-row" },
+          (["paper", "white", "dark"] as const).map((t) =>
+            h("button", {
+              class: `theme-dot theme-${t}`,
+              "aria-label": `${t[0].toUpperCase()}${t.slice(1)} theme`,
+              onclick: async () => {
+                await saveSettings({ theme: t });
+                settings.theme = t;
+                rendition.themes.select(t);
+              },
+            }, "Aa")),
+        ),
+      );
+    } else {
+      popover.replaceChildren(
+        h("div", { class: "toc" },
+          chapters.map((c) =>
+            h("button", {
+              class: `toc-item${c.index === chapterFor(pos.chapterIndex)?.index ? " current" : ""}`,
+              onclick: () => { popover.hidden = true; rendition.display(book.spine.get(c.index).href); },
+            }, h("span", { class: "muted small" }, String(c.order)), c.title)),
+        ),
+      );
+    }
+    popover.hidden = false;
+  }
+
+  /* ---------- keep the page fitted ---------- */
+  const ro = new ResizeObserver(() => (rendition as unknown as { resize(): void }).resize());
+  ro.observe(stage);
+
+  return () => {
+    window.removeEventListener("keydown", onKey);
+    ro.disconnect();
+    clearTimeout(saveTimer);
+    book.destroy();
+  };
+}
