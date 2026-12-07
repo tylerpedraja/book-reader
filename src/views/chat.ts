@@ -47,6 +47,8 @@ export async function createChat(opts: {
   book: BookRec;
   chapters: ChapterRec[];
   getPos: () => Position;
+  /** The words on screen right now, if they can be read. */
+  getPageText?: () => string | undefined;
   onOpenChange: (open: boolean) => void;
   /** Open the place a cited passage came from. */
   onCite?: (source: Src) => void;
@@ -129,7 +131,7 @@ export async function createChat(opts: {
     return rec;
   }
 
-  async function send(question: string, q?: string, mode?: { wholeChapter?: boolean; needSummaries?: boolean }) {
+  async function send(question: string, q?: string, mode?: { wholeChapter?: boolean; needSummaries?: boolean; page?: boolean }) {
     if (busy || !question.trim()) return;
     const s = await getSettings();
     if (!s.geminiKey) {
@@ -147,7 +149,7 @@ export async function createChat(opts: {
         });
         status.textContent = "";
       }
-      const p = await prepare({ book, chapters, pos, question, quote: q, thinkHarder: harder.checked, wholeChapter: mode?.wholeChapter, history });
+      const p = await prepare({ book, chapters, pos, question, quote: q, page: mode?.page ? opts.getPageText?.() : undefined, thinkHarder: harder.checked, wholeChapter: mode?.wholeChapter, history });
 
       const userRec = await addRec({ bookId: book.id, role: "user", text: question, quote: q, ts: Date.now() });
       list.querySelector(".chat-empty")?.remove();
@@ -216,6 +218,8 @@ export async function createChat(opts: {
     h("label", { class: "harder", for: "chat-harder" }, harder, "Think harder", h("span", { class: "muted" }, " (Flash, ~1¢)")),
   );
 
+  const SIMPLE_PASSAGE = "Explain this passage simply, like I'm 12. Define any hard words.";
+  const SIMPLE_PAGE = "Explain what this page is about simply, like I'm 12. Define any hard words.";
   const curTitle = () => shortTitle(opts.getPos().title ?? currentChapter(chapters, opts.getPos())?.title);
   // Quick prompts follow what's selected: one word, a passage, or nothing.
   const quick = h("div", { class: "quick" });
@@ -228,8 +232,14 @@ export async function createChat(opts: {
       ...(first
         ? [pill(["Tell me about ", h("b", { class: "pill-var" }, first)], () => send(`Tell me about “${first}”: what it means here and its role in the story so far.`, quote))]
         : quote
-          ? [pill("Summarize this passage", () => send("Summarize this passage in plain words.", quote))]
-          : []),
+          ? [
+              pill("Summarize this passage", () => send("Summarize this passage in plain words.", quote)),
+              pill("Explain it simply", () => send(SIMPLE_PASSAGE, quote)),
+            ]
+          : [
+              pill("Summarize this page", () => send("Summarize this page in a few plain sentences.", undefined, { page: true })),
+              pill("Explain it simply", () => send(SIMPLE_PAGE, undefined, { page: true })),
+            ]),
       pill(["Summarize ", h("b", { class: "pill-var" }, curTitle())], () => send(`Summarize “${curTitle()}” so far.`, undefined, { wholeChapter: true })),
     );
   }

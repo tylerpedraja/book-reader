@@ -184,6 +184,8 @@ export interface AskOpts {
   pos: Position;
   question: string;
   quote?: string;
+  /** The words on the reader's screen, for questions about "this page". */
+  page?: string;
   thinkHarder: boolean;
   wholeChapter?: boolean;
   history: ChatRec[];
@@ -199,7 +201,7 @@ export async function prepare(o: AskOpts) {
     summaries,
     pos: o.pos,
     spoilerSafe: s.spoilerSafe,
-    query: `${o.question} ${o.quote ?? ""}`,
+    query: `${o.question} ${o.quote ?? o.page ?? ""}`,
     wholeChapter: o.wholeChapter,
   });
   const prior: Turn[] = o.history
@@ -210,6 +212,7 @@ export async function prepare(o: AskOpts) {
   while (prior.length && prior[0].role !== "user") prior.shift();
   const latest = [
     context,
+    o.page ? `<current_page>\n${o.page}\n</current_page>` : "",
     o.quote ? `<highlighted_passage>\n${o.quote}\n</highlighted_passage>` : "",
     `Question: ${o.question}`,
   ].filter(Boolean).join("\n\n");

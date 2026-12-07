@@ -996,3 +996,27 @@ test("tone marks cut a passage mid-sentence, through curly quotes, and drop mark
   expect(r.styles).toEqual(["calm, even narration", "hushed, afraid, clearly felt", "sudden, terrified, with full force"]);
   expect(r.sentences).toEqual(["She opened the door slowly.", "“Who’s there?” she whispered, and then", "the lights went out all at once."]);
 });
+
+test("quick prompts: summarize the page and explain it simply", async ({ page }, info) => {
+  test.skip(info.project.name !== "iphone", "one screen size is enough");
+  await page.goto("/#/settings");
+  await page.locator("#key").fill("AIza-test-key-000000000000000000");
+  await page.getByRole("button", { name: "Save", exact: true }).first().click();
+  const asked: string[] = [];
+  await page.route("**/v1beta/interactions", async (route) => {
+    asked.push(JSON.stringify(route.request().postDataJSON()));
+    await route.fulfill({ contentType: "application/json", body: JSON.stringify({ status: "completed", output_text: "In short: a keeper and a lighthouse." }) });
+  });
+  await addSample(page);
+  await openBook(page);
+  const onScreen = (await page.locator(".viewer iframe").first().evaluate((f: HTMLIFrameElement) => f.contentDocument!.querySelector("p")!.textContent!)).slice(0, 40);
+  await page.getByRole("button", { name: "Ask about the book" }).first().click();
+  await page.locator(".quick").getByRole("button", { name: "Summarize this page" }).click();
+  await expect(page.locator(".msg.assistant").last()).toContainText("a keeper and a lighthouse");
+  expect(asked[0]).toContain("<current_page>");
+  expect(asked[0]).toContain(onScreen.replace(/\s+/g, " ").trim().slice(0, 20));
+  await page.locator(".quick").getByRole("button", { name: "Explain it simply" }).click();
+  await expect(page.locator(".msg.assistant")).toHaveCount(2);
+  expect(asked[1]).toContain("like I'm 12");
+  expect(asked[1]).toContain("<current_page>");
+});

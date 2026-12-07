@@ -106,6 +106,19 @@ export async function readerView(root: HTMLElement, bookId: string) {
     book: bookRec,
     chapters,
     getPos: () => pos,
+    getPageText: () => {
+      // from where the page starts to where it ends, in the chapter on screen
+      try {
+        const loc = rendition.currentLocation() as unknown as { start?: { cfi: string }; end?: { cfi: string } };
+        const contents = (rendition.getContents() as unknown as { range(cfi: string): Range; document: Document }[])[0];
+        if (!loc?.start || !loc.end || !contents) return;
+        const a = contents.range(loc.start.cfi), b = contents.range(loc.end.cfi);
+        const r = contents.document.createRange();
+        r.setStart(a.startContainer, a.startOffset);
+        r.setEnd(b.endContainer, b.endOffset);
+        return r.toString().replace(/[ \t]+/g, " ").trim() || undefined;
+      } catch { return undefined; }
+    },
     onOpenChange: (open) => { shell.classList.toggle("chat-open", open); if (open) search.close(); },
     // A cited passage opens where it is in the book, in the same temporary view as search results.
     onCite: (src) => {
