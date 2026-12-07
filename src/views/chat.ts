@@ -320,7 +320,7 @@ export async function createChat(opts: {
   });
 
   // Hold on an answer to select some of it, like in the book: a bar to quote it in a follow-up, or copy it.
-  const selLayer = h("div", { class: "sel-layer" });
+  const selLayer = h("div", { class: "chat-sel-layer" });
   const selBar = h("div", { class: "chat-sel-bar", role: "toolbar", "aria-label": "Selection", hidden: true });
   el.append(selLayer, selBar);
   let clearSel: (() => void) | null = null;
