@@ -106,7 +106,7 @@ export async function clips(book: BookRec, speeches: Speech[], beforeSpend?: (us
   const sentences = todo.flatMap((i) => plans[i].sentences);
   const styles = todo.flatMap((i) => plans[i].styles);
   const bytes = await synthesizeGemini(sentences, styles, geminiVoice(s.ttsVoice), s.ttsGeminiModel);
-  const parts = todo.length === 1 ? [bytes] : splitWav(bytes, todo.map((i) => speeches[i].text.length));
+  const parts = todo.length === 1 ? [bytes] : splitWav(bytes, todo.map((i) => speeches[i].text.length), todo.map((i) => plans[i].sentences.map((t) => t.length)));
   if (!parts) throw new GeminiError(200, "the audio couldn't be divided into paragraphs");
 
   const inputTokens = Math.ceil((chars + styles.join(" ").length) / 4);
@@ -157,17 +157,32 @@ function makeWav(w: Wav, pcm: Uint8Array): ArrayBuffer {
 }
 
 /**
- * Cut a recording of several passages into one piece per passage. Each cut goes in the longest
- * pause near where it should fall, judging by how much text comes before it.
+ * Cut a recording of several passages into one piece per passage. The voice pauses as long between
+ * sentences as between paragraphs (and sometimes longer, for effect, inside one), so with the
+ * sentences known every sentence is matched to a stretch of the recording at once: each one about
+ * as long as its words, read at the recording's own pace. The paragraph cuts are the pauses that
+ * matching puts between paragraphs. Without sentences, each paragraph is one stretch.
  */
-export function splitWav(bytes: ArrayBuffer, lengths: number[]): ArrayBuffer[] | undefined {
+export function splitWav(bytes: ArrayBuffer, lengths: number[], sentences?: number[][]): ArrayBuffer[] | undefined {
   const w = readWav(bytes);
   if (!w) return undefined;
   const frameSamples = Math.round(w.rate / 100); // 10 ms
   const step = frameSamples * w.channels * 2;
   const frames = Math.floor(w.length / step);
-  const v = new DataView(bytes, w.data, frames * step);
-  // loudness of each 10 ms
+  const gaps = quietRuns(bytes, w, frameSamples, frames);
+  const units = lengths.flatMap((len, k) => {
+    const s = sentences?.[k]?.length ? sentences[k] : [len];
+    return s.map((chars, j) => ({ chars: Math.max(1, chars), last: j === s.length - 1 }));
+  });
+  const cuts = alignCuts(units, gaps, frames) ?? nearestCuts(lengths, gaps, frames);
+  const pcm = new Uint8Array(bytes, w.data, frames * step);
+  const edges = [0, ...cuts, frames];
+  return lengths.map((_, k) => makeWav(w, pcm.slice(edges[k] * step, edges[k + 1] * step)));
+}
+
+/** Runs of quiet at least 120 ms long, inside the recording: [start, end) in 10 ms frames. */
+function quietRuns(bytes: ArrayBuffer, w: Wav, frameSamples: number, frames: number): [number, number][] {
+  const v = new DataView(bytes, w.data, frames * frameSamples * w.channels * 2);
   const level = new Float32Array(frames);
   let peak = 0;
   for (let f = 0; f < frames; f++) {
@@ -177,7 +192,6 @@ export function splitWav(bytes: ArrayBuffer, lengths: number[]): ArrayBuffer[] |
     peak = Math.max(peak, level[f]);
   }
   const quiet = Math.max(peak * 0.04, 60);
-  // runs of quiet at least 120 ms long: [start, end) in frames
   const gaps: [number, number][] = [];
   for (let f = 0; f < frames;) {
     if (level[f] >= quiet) { f++; continue; }
@@ -185,6 +199,66 @@ export function splitWav(bytes: ArrayBuffer, lengths: number[]): ArrayBuffer[] |
     while (f < frames && level[f] < quiet) f++;
     if (f - a >= 12 && a > 0 && f < frames) gaps.push([a, f]);
   }
+  return gaps;
+}
+
+/**
+ * Match the sentences to the recording: every sentence ends in a pause (or, now and then, runs
+ * straight into the next one), and a sentence's length on the recording is close to its share of
+ * the words. Each stretch is judged on its own, so one slow or quick sentence doesn't push the
+ * rest out of place. Returns the frame of each paragraph cut, or nothing if no matching works.
+ */
+function alignCuts(units: { chars: number; last: boolean }[], gaps: [number, number][], frames: number): number[] | undefined {
+  const U = units.length;
+  if (U < 2) return [];
+  const perChar = frames / units.reduce((a, u) => a + u.chars, 0);
+  // the places a sentence can end: every pause, then the very end
+  const at = [0, ...gaps.map(([a, b]) => (a + b) / 2), frames];
+  const len = [0, ...gaps.map(([a, b]) => b - a), 0];
+  const P = at.length;
+  const MERGE = 3; // a sentence the voice ran into the next one, without a pause: up to 3 as one
+  const INF = Infinity;
+  // best[u][p]: the cheapest matching of sentences 0..u-1 that ends at place p
+  const best: Float64Array[] = Array.from({ length: U + 1 }, () => new Float64Array(P).fill(INF));
+  const from: Int32Array[] = Array.from({ length: U + 1 }, () => new Int32Array(P).fill(-1));
+  const fromU: Int32Array[] = Array.from({ length: U + 1 }, () => new Int32Array(P).fill(-1));
+  best[0][0] = 0;
+  for (let u = 1; u <= U; u++) {
+    for (let p = 1; p < P; p++) {
+      if ((u === U) !== (p === P - 1)) continue; // the last sentence ends at the end, and only it does
+      let chars = 0;
+      for (let v = u - 1; v >= Math.max(0, u - MERGE); v--) {
+        if (v < u - 1 && units[v].last) break; // never run two paragraphs together: there'd be no cut
+        chars += units[v].chars;
+        const expect = chars * perChar;
+        for (let q = p - 1; q >= 0; q--) {
+          const dur = at[p] - at[q];
+          if (dur > expect * 2.5 + 150) break;
+          if (best[v][q] === INF || dur < expect * 0.35) continue;
+          // off from its share of the words (scaled, so long and short sentences count alike); a
+          // reward for ending in a long pause, but any pause of 0.4 s or more counts the same (so a
+          // dramatic pause inside a sentence doesn't pull the ending to it); and sentences are
+          // only run together when there's no other way (the voice nearly always stops after one)
+          const cost = best[v][q] + ((dur - expect) ** 2) / (expect + 80) - 5 * Math.min(len[p], 40) + 100 * (u - 1 - v);
+          if (cost < best[u][p]) { best[u][p] = cost; from[u][p] = q; fromU[u][p] = v; }
+        }
+      }
+    }
+  }
+  if (best[U][P - 1] === INF) return undefined;
+  const ends: number[] = new Array(U).fill(-1); // where each sentence ends, for the ones that end in a pause
+  for (let u = U, p = P - 1; u > 0;) {
+    ends[u - 1] = at[p];
+    const q = from[u][p], v = fromU[u][p];
+    u = v; p = q;
+  }
+  const cuts: number[] = [];
+  units.forEach((x, i) => { if (x.last && i < U - 1) cuts.push(Math.round(ends[i])); });
+  return cuts.every((c) => c > 0) ? cuts : undefined;
+}
+
+/** The old way, if matching fails: each cut in the longest pause near where the text says it falls. */
+function nearestCuts(lengths: number[], gaps: [number, number][], frames: number): number[] {
   const total = lengths.reduce((a, b) => a + b, 0);
   const cuts: number[] = [];
   let before = 0, from = 0;
@@ -203,9 +277,7 @@ export function splitWav(bytes: ArrayBuffer, lengths: number[]): ArrayBuffer[] |
     cuts.push(at);
     from = at;
   }
-  const pcm = new Uint8Array(bytes, w.data, frames * step);
-  const edges = [0, ...cuts, frames];
-  return lengths.map((_, k) => makeWav(w, pcm.slice(edges[k] * step, edges[k + 1] * step)));
+  return cuts;
 }
 
 /**

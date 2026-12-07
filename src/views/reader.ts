@@ -425,22 +425,24 @@ export async function readerView(root: HTMLElement, bookId: string) {
       } catch (e) { console.warn("couldn't keep the place", e); }
     }
 
-    /** Light up the paragraph being read and keep it on screen. */
+    /** Light up the paragraph being read and, while following, keep it on screen. */
     async function follow(c: Chunk, frac: number, start: boolean) {
-      if (!following) return;
       // screen off: don't turn pages nobody sees (they'd all play out, one after another, when the
       // screen comes back on); wake() goes straight to the voice instead
-      if (document.visibilityState === "hidden") { if (start) void keepPlace(c); return; }
-      if (!start && Date.now() - lastTurn < 700) return;
+      if (document.visibilityState === "hidden") { if (start && following) void keepPlace(c); return; }
       let page = loaded(c.section);
-      if (!page && start) {
+      if (!page && start && following) {
         await move(book.spine.get(c.section).href);
         page = loaded(c.section);
       }
       if (!page) return;
       const el = blockElements(page.document)[c.block];
       if (!el) return;
+      // the light keeps up even after you turn pages yourself (paging back, the paragraph shows
+      // where the voice is); only the page turning waits for Back to the voice
       if (marked !== el) { unmark(); el.classList.add("tts-current"); marked = el; }
+      if (!following) return;
+      if (!start && Date.now() - lastTurn < 700) return;
       if (!lastLoc || !CFI) return;
       let cfi: string;
       try { cfi = page.cfiFromRange(rangeAt(el, c.offset + Math.floor(frac * c.text.length))); } catch { return; }
@@ -511,7 +513,9 @@ export async function readerView(root: HTMLElement, bookId: string) {
       await narrator.start(section, block);
     }
 
-    onEveryPage(() => { if (current && following) requestAnimationFrame(() => follow(current!, 0, false)); });
+    // a newly drawn page: light the paragraph again, at the place the voice has got to (not its start,
+    // which may be a page back)
+    onEveryPage(() => { if (current) requestAnimationFrame(() => follow(current!, lastFrac, false)); });
 
     return {
       bar, btn, useDesktop,

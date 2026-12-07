@@ -596,6 +596,12 @@ test("read aloud: plays paragraph by paragraph, follows along, and keeps the aud
 
   await bar.getByRole("button", { name: "Next paragraph" }).click();
   await expect(frame.locator(".tts-current")).toContainText("She read it standing", { timeout: 10_000 });
+  // turning a page yourself stops the page following, but the light keeps up with the voice
+  const lit = await frame.locator(".tts-current").textContent();
+  await page.keyboard.press("ArrowRight");
+  await expect(bar.getByRole("button", { name: "Back to the voice" })).toBeVisible();
+  await expect(frame.locator(".tts-current")).not.toHaveText(lit!, { timeout: 15_000 });
+  await bar.getByRole("button", { name: "Back to the voice" }).click();
   await bar.getByRole("button", { name: "Reading speed" }).click();
   await expect(bar.getByRole("button", { name: "Reading speed" })).toHaveText("1.15×");
 
@@ -905,6 +911,42 @@ test("one recording of several paragraphs is cut back at the pauses between them
   });
   // each cut lands in the middle of the 0.5 s pause
   expect(r).toEqual([1.25, 1.15, 1.75]);
+});
+
+test("a long recording is cut between the right sentences, not at a dramatic pause nearby", async ({ page }) => {
+  await page.goto("/");
+  const r = await page.evaluate(async () => {
+    const { splitWav, wavSeconds } = await import("/src/tts.ts");
+    // three paragraphs of sentences (text lengths); Gemini leaves the same pause between sentences
+    // as between paragraphs, and one sentence has a long dramatic pause in its middle, a few
+    // seconds before the second paragraph ends
+    const paras = [[60, 80, 50, 70], [70, 90, 85], [40, 100, 60, 75]];
+    const rate = 8000, gap = 0.3, pcm: number[] = [];
+    const sound = (s: number) => { for (let i = 0; i < Math.round(rate * s); i++) pcm.push(Math.round(3000 * Math.sin(i / 3))); };
+    const quiet = (s: number) => { for (let i = 0; i < Math.round(rate * s); i++) pcm.push(0); };
+    const pace = [1.1, 0.9, 1.0, 1.15, 0.85, 1.05, 0.95, 1.1, 0.9, 1.0, 1.1];
+    const ends: number[] = [];
+    let n = 0;
+    paras.forEach((p, k) => {
+      p.forEach((chars, j) => {
+        if (k || j) quiet(gap);
+        const s = chars * 0.07 * pace[n++];
+        if (k === 1 && j === 2) { sound(s / 2); quiet(1.0); sound(s / 2); } else sound(s);
+      });
+      ends.push(pcm.length / rate + gap / 2);
+    });
+    const b = new ArrayBuffer(44 + pcm.length * 2), v = new DataView(b);
+    const str = (o: number, t: string) => { for (let i = 0; i < t.length; i++) v.setUint8(o + i, t.charCodeAt(i)); };
+    str(0, "RIFF"); v.setUint32(4, 36 + pcm.length * 2, true); str(8, "WAVE"); str(12, "fmt "); v.setUint32(16, 16, true);
+    v.setUint16(20, 1, true); v.setUint16(22, 1, true); v.setUint32(24, rate, true); v.setUint32(28, rate * 2, true);
+    v.setUint16(32, 2, true); v.setUint16(34, 16, true); str(36, "data"); v.setUint32(40, pcm.length * 2, true);
+    pcm.forEach((x, i) => v.setInt16(44 + i * 2, x, true));
+    const got = splitWav(b, paras.map((p) => p.reduce((a, x) => a + x, 0) + p.length - 1), paras)!.map((x) => wavSeconds(x));
+    const want = [ends[0], ends[1] - ends[0], pcm.length / rate - ends[1]];
+    return got.map((g, k) => Math.abs(g - want[k]));
+  });
+  // every cut within a tenth of a second of the real pause between the paragraphs
+  for (const off of r) expect(off).toBeLessThan(0.1);
 });
 
 test("gaps between paragraphs: quick turns in a conversation, a breath at a new subject", async ({ page }) => {
