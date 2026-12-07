@@ -36,6 +36,31 @@ export function log(level: LogEntry["level"], ...parts: unknown[]) {
   try {
     localStorage.setItem(KEY, JSON.stringify(entries.slice(-MAX)));
   } catch { /* storage full: drop it */ }
+  forwardSoon();
+}
+
+/* The log also goes to the reader's own desktop (if one is set up), so problems can be read there.
+   Only what's new since the last send; a failed send just waits for the next one. */
+const SENT = "reader-log-sent";
+let forwardTimer: ReturnType<typeof setTimeout> | undefined;
+function forwardSoon() {
+  if (forwardTimer) return;
+  forwardTimer = setTimeout(() => { forwardTimer = undefined; void forward(); }, 4000);
+}
+async function forward() {
+  try {
+    const { getSettings } = await import("./db");
+    const s = await getSettings();
+    if (!s.desktopUrl || !s.desktopToken) return;
+    const since = Number(localStorage.getItem(SENT) || 0);
+    const entries = read().filter((e) => e.t > since);
+    if (!entries.length) return;
+    const r = await fetch(`${s.desktopUrl.replace(/\/+$/, "")}/log`, {
+      method: "POST", headers: { "content-type": "application/json", "x-desktop-token": s.desktopToken },
+      body: JSON.stringify({ build: BUILD, entries }),
+    });
+    if (r.ok) localStorage.setItem(SENT, String(entries[entries.length - 1].t));
+  } catch { /* desktop off or unreachable: try with the next entry */ }
 }
 
 export function clearLog() {

@@ -719,7 +719,7 @@ test("desktop audiobook: sends the book from here, streams paragraphs as they're
   const frame = await openBook(page);
   await page.getByRole("button", { name: "Text size and theme" }).click();
   await page.getByRole("switch", { name: /audiobook on the desktop/ }).click();
-  await expect(page.getByText(/Making: \d+% done/)).toBeVisible();
+  await expect(page.getByText(/Making: [\d,]+ of [\d,]+ paragraphs ready|Starting: renting a GPU/)).toBeVisible();
   expect(sent[0].run).toBe(true);
   expect(sent[0].startAt).toBe(0);
   expect(sent[0].chunks[0].text).toContain("The Keeper");

@@ -2,6 +2,7 @@
 // Reached over the reader's private network (Tailscale); only the desktop code from its config
 // goes with each request — never the Gemini key.
 import { getSettings } from "./db";
+import { log } from "./log";
 
 export interface DesktopBook {
   id: string; title: string; stamp?: string; total: number; done: number;
@@ -13,6 +14,10 @@ export class DesktopError extends Error {
 }
 
 async function call(path: string, init: RequestInit = {}): Promise<Response> {
+  try { return await callOnce(path, init); }
+  catch (e) { log("warn", `desktop ${init.method ?? "GET"} ${path.replace(/\/clip\/\d+$/, "/clip/…")}:`, e instanceof Error ? e.message : e); throw e; }
+}
+async function callOnce(path: string, init: RequestInit): Promise<Response> {
   const s = await getSettings();
   if (!s.desktopUrl || !s.desktopToken) throw new DesktopError("Add your desktop's address and code in Settings first.");
   let r: Response;
@@ -33,6 +38,7 @@ export const desktopStatus = async () => (await (await call("/status")).json()) 
 
 /** Send a book's paragraphs (in reading order) and start or stop making it, from the reader's place. */
 export async function sendBook(id: string, title: string, chunks: { text: string; pause: number }[], startAt: number, run: boolean) {
+  log("info", `desktop: sending "${title}" (${chunks.length} paragraphs, from ${startAt}, ${run ? "start" : "stay paused"})`);
   return (await (await call(`/books/${encodeURIComponent(id)}`, { method: "PUT", body: JSON.stringify({ title, chunks, startAt, run }) })).json()) as DesktopBook;
 }
 

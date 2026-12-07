@@ -454,6 +454,8 @@ async function voice(b: Book, list: number[], stop: () => boolean) {
       await joinAndEncode(parts, b.chunks[i].pause + PAUSE[prev?.pause ?? "none"], clipFile(b, i));
       parts.forEach((p) => fs.rmSync(p.file, { force: true }));
     }
+    const p = progress(b);
+    log(`${b.title}: paragraphs ${group[0]}–${group[group.length - 1]} ready (${p.done} of ${p.total})`);
   }
 }
 
@@ -514,8 +516,10 @@ async function work() {
         let chars = 0;
         const window: number[] = [];
         for (const i of pending) { window.push(i); chars += b.chunks[i].text.length; if (chars >= (firstRun ? 4000 : 50_000)) break; }
+        log(`${b.title}: directing paragraphs ${window[0]}–${window[window.length - 1]} (${window.length})`);
         await direct(b, window, stop);
         if (stop()) continue;
+        log(`${b.title}: voicing them`);
         await voice(b, window, stop);
         b.error = undefined;
         failures.delete(b.id);
@@ -585,6 +589,13 @@ ${row("Desktop address", addr)}${row("Desktop code", cfg.token)}`);
     const url = new URL(req.url ?? "/", "http://x");
     const parts = url.pathname.split("/").filter(Boolean);
     if (parts[0] === "status") return json(res, 200, { ok: true, stamp: RENDER_STAMP, books: [...books.values()].map(progress) }, cors);
+    // the phone's own log, kept here beside server.log so problems can be read in one place
+    if (parts[0] === "log" && req.method === "POST") {
+      const j = JSON.parse(await body(req, 1e6)) as { build?: string; entries?: { t: number; level: string; msg: string }[] };
+      const lines = (j.entries ?? []).slice(-300).map((e) => `${new Date(e.t).toISOString().slice(5, 19)} phone ${String(j.build ?? "").slice(0, 20)} ${String(e.level).slice(0, 5)}: ${String(e.msg).slice(0, 2000).replace(/\n/g, "\n    ")}`);
+      if (lines.length) fs.appendFileSync(path.join(HOME, "phone.log"), lines.join("\n") + "\n");
+      return json(res, 200, { ok: true }, cors);
+    }
     if (parts[0] !== "books" || !parts[1]) return json(res, 404, { error: "not found" }, cors);
     const id = decodeURIComponent(parts[1]);
     let b = books.get(id);

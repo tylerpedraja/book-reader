@@ -67,9 +67,21 @@ export class PodRunner {
     const p = this.pod!;
     // the watchdog deletes the pod when this stops (desktop gone, or work over); it runs through setup too, which can pass 20 min
     this.keepalive ??= setInterval(() => { if (this.pod) this.ssh("touch /workspace/br/alive").catch(() => {}); }, 120_000);
-    // set up (or just restart llama after a reconnect); the script is safe to run again
-    const out = await this.ssh(`bash -s ${this.cfg.idleMinutes} ${this.cfg.maxHours}`, setupScript.replace(/\r/g, ""), 50);
-    if (!out.includes("POD-READY")) throw new Error(`pod setup failed: ${out.slice(-600)}`);
+    // set up (or just restart llama after a reconnect); the script is safe to run again. It runs detached
+    // on the pod with its own log, so a dropped ssh connection can't kill it; we read the log until it ends.
+    const t0 = Date.now();
+    await this.ssh("mkdir -p /workspace/br && cat > /workspace/br/setup.sh", setupScript.replace(/\r/g, ""));
+    await this.ssh(`cd /workspace/br && rm -f setup.log && ( setsid nohup bash -c 'bash setup.sh ${this.cfg.idleMinutes} ${this.cfg.maxHours}; echo SETUP-EXIT $?' > setup.log 2>&1 < /dev/null & )`);
+    let tail = "", misses = 0;
+    for (;;) {
+      await new Promise((ok) => setTimeout(ok, 10_000));
+      try { tail = await this.ssh("tail -c 3000 /workspace/br/setup.log", undefined, 2); misses = 0; }
+      catch (e) { if (++misses >= 12) throw new Error(`pod setup: lost the pod (${e instanceof Error ? e.message.slice(-300) : e})`); continue; }
+      if (tail.includes("POD-READY")) break;
+      if (/SETUP-EXIT \d+/.test(tail)) throw new Error(`pod setup failed:\n${tail.slice(-1500)}`);
+      if (Date.now() - t0 > 50 * 60e3) throw new Error(`pod setup took over 50 min:\n${tail.slice(-1500)}`);
+    }
+    this.log(`pod: set up in ${Math.round((Date.now() - t0) / 1000)} s`);
     await this.ssh("cat > /workspace/br/voice_worker.py", fs.readFileSync(workerScript, "utf8"));
     if (!this.tunnel || this.tunnel.exitCode !== null) {
       this.tunnel = spawn("ssh", ["-N", "-L", `${localPort}:127.0.0.1:8080`, ...this.sshArgs(p)], { stdio: "ignore" });

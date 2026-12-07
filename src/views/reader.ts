@@ -3,6 +3,7 @@ import { bookBytes, coverBlob, db, getSettings, saveSettings, type BookRec } fro
 import { formatUsd, totals } from "../cost";
 import { createNarrator, type Chunk } from "../narrator";
 import { bookProgress, pauseBook, sendBook, type DesktopBook } from "../desktop";
+import { log } from "../log";
 import { createDirector } from "../director";
 import { blockElements } from "../tts";
 import { getChapters } from "../epub";
@@ -713,10 +714,12 @@ export async function readerView(root: HTMLElement, bookId: string) {
   /* ---------- the desktop's audiobook ---------- */
   function desktopNote(p: DesktopBook | undefined, el: HTMLElement) {
     if (!p) { el.textContent = "Off: read aloud with Google’s voice"; return; }
-    const pct = Math.round((p.done / Math.max(1, p.total)) * 100);
+    // a count, not a percentage: a long book sits at "0%" for its whole first hour
     el.textContent = p.error ? `Desktop problem: ${p.error}`
       : p.done >= p.total ? "Made: the whole book is ready"
-      : `${p.running ? "Making" : "Paused"}: ${pct}% done`;
+      : p.running && p.done === 0 ? "Starting: renting a GPU and setting up (about 10 minutes)"
+      : `${p.running ? "Making" : "Paused"}: ${p.done.toLocaleString()} of ${p.total.toLocaleString()} paragraphs ready`;
+    log("info", `desktop book: ${el.textContent}`);
   }
   function desktopRow() {
     const note = h("div", { class: "muted small" }, bookRec.desktopAudio ? "Checking the desktop…" : "Off: read aloud with Google’s voice");
