@@ -1,6 +1,8 @@
 // The desktop audiobook maker. The phone sends a book's paragraphs; this works through them with a
-// local director (llama.cpp) and the local voice (Qwen3-TTS, in voice_worker.py), and the phone
-// streams the finished paragraphs back as they're made. Nothing here talks to the internet.
+// local director (llama.cpp) and the local voice (Chatterbox, in voice_worker.py), and the phone
+// streams the finished paragraphs back as they're made. The one thing that goes to the internet:
+// a new character's description, to ElevenLabs Voice Design, once, to get their voice sample
+// (key in the ELEVENLABS_API_KEY user variable; without it, or if refused, Qwen makes the sample here).
 //
 // Run: node desktop/server.ts   (Node 24+; settings in %USERPROFILE%\book-reader-local\config.json)
 // It listens on 127.0.0.1 only; `tailscale serve` puts it on your private network over HTTPS.
@@ -9,7 +11,9 @@ import fs from "node:fs";
 import path from "node:path";
 import os from "node:os";
 import crypto from "node:crypto";
-import { spawn, type ChildProcess } from "node:child_process";
+import { spawn, execFileSync, type ChildProcess } from "node:child_process";
+import { PodRunner } from "./pod.ts";
+import { attribute, knownSpeakers, speakerStretches } from "./speakers.ts";
 import { DIRECTOR, directionRequest, parseDirections, cutIntoStretches, findCharacter, type Character, type Stretch } from "../src/direction.ts";
 
 /* ---------- settings ---------- */
@@ -22,7 +26,15 @@ interface Config {
   llamaServer: string;       // llama-server.exe
   llmModel: string;          // the director's model (gguf)
   python: string;            // python with torch + qwen_tts
-  voiceModel: string;        // Qwen3-TTS VoiceDesign folder
+  chatterbox: string;        // folder with the chatterbox package (added to PYTHONPATH)
+  narratorVoice: string;     // the narrator's voice sample (wav), copied for every line he reads
+  gpu: "runpod" | "local";   // where the director and voice run: a rented RunPod pod (started and deleted per run), or here
+  runpodctl: string;         // RunPod's command line (its key lives in %USERPROFILE%\.runpod\config.toml)
+  podSshKey: string;
+  podGpus: string[];         // tried in order
+  podImage: string;
+  podMaxHours: number;       // a pod deletes itself after this long whatever happens
+  voiceModel: string;        // Qwen3-TTS VoiceDesign folder (makes a character's sample if ElevenLabs can't)
   speakerModel: string;      // WavLM speaker-verification folder (keeps voices consistent)
   ffmpeg: string;
   narrator: string;          // how the narrator always sounds
@@ -35,6 +47,14 @@ function loadConfig(): Config {
     llamaServer: path.join(HOME, "llama", "llama-server.exe"),
     llmModel: path.join(HOME, "models", "llm", "Qwen3-14B-Q4_K_M.gguf"),
     python: path.join(HOME, "tts-venv", "Scripts", "python.exe"),
+    chatterbox: path.join(HOME, "cb-pkgs"),
+    narratorVoice: path.join(HOME, "voices", "narrator.wav"),
+    gpu: "runpod",
+    runpodctl: "runpodctl",
+    podSshKey: path.join(os.homedir(), ".runpod", "ssh", "runpodctl-ssh-key"),
+    podGpus: ["NVIDIA GeForce RTX 4090", "NVIDIA RTX A6000", "NVIDIA GeForce RTX 3090", "NVIDIA L40", "NVIDIA GeForce RTX 5090"],
+    podImage: "ghcr.io/tylerpedraja/book-reader-pod:latest", // built from desktop/pod/Dockerfile; cuts pod setup to a few minutes
+    podMaxHours: 12,
     voiceModel: path.join(HOME, "models", "Qwen3-TTS-12Hz-1.7B-VoiceDesign"),
     speakerModel: path.join(HOME, "models", "wavlm-base-plus-sv"),
     ffmpeg: "ffmpeg",
@@ -64,10 +84,12 @@ interface Book {
   version: number;           // bumped when the chunks change; old work is thrown away
   stamp?: string;            // how its audio was made (RENDER_STAMP)
   error?: string;
+  note?: string;             // something worth knowing that isn't an error (e.g. how voices were made)
+  podUsd?: number;           // what RunPod pods have cost for this book, roughly
 }
 // stamp on everything made, so a later change of model or method never mixes into a book
-// (v2: one narrator performs every character, like a studio audiobook)
-const RENDER_STAMP = "qwen3tts-vd-1.7b|director-v1|one-narrator-v2";
+// (v3: Chatterbox, a voice sample per character, director gives pace/pauses/sounds)
+const RENDER_STAMP = "chatterbox|director-v3|cast-voices-v1";
 
 const dirOf = (id: string) => path.join(BOOKS, id.replace(/[^\w.-]/g, "_"));
 const readJson = <T>(f: string, fallback: T): T => { try { return JSON.parse(fs.readFileSync(f, "utf8")) as T; } catch { return fallback; } };
@@ -77,9 +99,9 @@ const books = new Map<string, Book>();
 for (const d of fs.readdirSync(BOOKS)) {
   const b = readJson<Book | null>(path.join(BOOKS, d, "book.json"), null);
   if (!b) continue;
-  // made a different way before: keep the directions, make the audio again
+  // made a different way before: direct and voice it again (character voice samples are kept)
   if (b.stamp !== RENDER_STAMP) {
-    for (const sub of ["clips", "refs", "work"]) fs.rmSync(path.join(BOOKS, d, sub), { recursive: true, force: true });
+    for (const sub of ["clips", "refs", "work", "directions.json", "cast.json"]) fs.rmSync(path.join(BOOKS, d, sub), { recursive: true, force: true });
     b.stamp = RENDER_STAMP;
     writeJson(path.join(BOOKS, d, "book.json"), b);
   }
@@ -95,13 +117,37 @@ function progress(b: Book) {
   // how far it has made, without a gap, from where the reader is
   let ahead = 0;
   for (const i of order(b)) { if (!isDone(b, i)) break; ahead++; }
-  return { id: b.id, title: b.title, stamp: RENDER_STAMP, total: b.chunks.length, done, readyFrom: b.startAt, readyTo: (b.startAt + ahead) % Math.max(1, b.chunks.length), aheadCount: ahead, running: b.running, error: b.error };
+  return { id: b.id, title: b.title, stamp: RENDER_STAMP, total: b.chunks.length, done, readyFrom: b.startAt, readyTo: (b.startAt + ahead) % Math.max(1, b.chunks.length), aheadCount: ahead, running: b.running, error: b.error, note: b.note };
+}
+
+/* ---------- where the GPU work runs: a rented RunPod pod, or this computer ---------- */
+const onPod = cfg.gpu === "runpod";
+const pod = new PodRunner(
+  { runpodctl: cfg.runpodctl, sshKey: cfg.podSshKey, gpus: cfg.podGpus, image: cfg.podImage, idleMinutes: 20, maxHours: cfg.podMaxHours },
+  path.join(HOME, "pod.json"), log);
+const POD_SETUP = path.join(import.meta.dirname, "pod_setup.sh");
+const WORKER = path.join(import.meta.dirname, "voice_worker.py");
+let podReady = false;
+async function ensurePod() {
+  if (podReady && pod.pod) return;
+  await pod.ensure(LLAMA_PORT, fs.readFileSync(POD_SETUP, "utf8"), WORKER);
+  podReady = true;
 }
 
 /* ---------- the director (local LLM, on the GPU while it works) ---------- */
 let llama: ChildProcess | undefined;
 const LLAMA_PORT = cfg.port + 1;
 async function startLlama() {
+  if (onPod) {
+    // on the pod llama-server stays up beside the voice; here it's only the tunnel to check
+    await ensurePod();
+    for (let i = 0; i < 30; i++) {
+      try { if ((await fetch(`http://127.0.0.1:${LLAMA_PORT}/health`)).ok) return; } catch { /* not yet */ }
+      await sleep(2000);
+    }
+    podReady = false;
+    throw new Error("can't reach the director on the pod");
+  }
   if (llama) return;
   log("director: loading");
   llama = spawn(cfg.llamaServer, ["-m", cfg.llmModel, "-ngl", "99", "--device", "Vulkan0", "-c", "8192", "--port", String(LLAMA_PORT), "--host", "127.0.0.1"], { stdio: "ignore" });
@@ -112,7 +158,8 @@ async function startLlama() {
   }
   throw new Error("the director's model didn't start");
 }
-async function stopLlama() {
+async function stopLlama(final = false) {
+  if (onPod && !final) return; // both fit on the pod's GPU: no swapping
   if (!llama) return;
   const p = llama; llama = undefined;
   p.kill();
@@ -133,9 +180,23 @@ async function chat(system: string, user: string, maxTokens: number, schema: obj
 }
 const MARKS_SCHEMA = { type: "object", required: ["cast", "p"], properties: {
   cast: { type: "array", items: { type: "object", required: ["name", "voice"], properties: { name: { type: "string" }, voice: { type: "string" } } } },
-  p: { type: "array", items: { type: "array", items: { type: "object", required: ["at", "speaker", "style", "level"], properties: {
-    at: { type: "string" }, speaker: { type: "string" }, style: { type: "string" }, level: { type: "integer", minimum: 1, maximum: 5 } } } } } } };
-const CASTING = `You cast an audiobook. Some people speak in the book but have no voice yet. For each name: if it is another name for someone already in the cast (a nickname, a surname, a title), give "same_as" with that cast name. Otherwise give "voice": 8 to 15 words fixing how they always sound: gender, age, pitch, pace, accent, texture. Base it on the passages; keep it believable. Reply with JSON only: {"people":[{"name":"…","same_as":"…"} or {"name":"…","voice":"…"}]}`;
+  p: { type: "array", items: { type: "array", items: { type: "object", required: ["at", "speaker", "style", "level", "pace", "pause_after"], properties: {
+    at: { type: "string" }, speaker: { type: "string" }, style: { type: "string" }, level: { type: "integer", minimum: 1, maximum: 5 },
+    pace: { enum: ["slow", "normal", "fast"] }, pause_after: { enum: ["none", "beat", "long"] } } } } } } };
+// How a character is described: rich enough for a voice designer (ElevenLabs) to get their age, accent and manner right
+const VOICE_WORDS = "25 to 45 words fixing how they always sound. Always start with sex, a specific age true to the book (a mother of grown children is not young) and where they are from with their accent, in this form: \"Female, about forty-five, from southern England, refined English gentry accent.\" (or \"Male, about thirty, from Glasgow, working-class Glaswegian accent.\"); then their pitch, texture, temperament and how they talk";
+// The shared director, plus what the desktop voice can also do: pace and pauses
+const DESKTOP_DIRECTOR = (() => {
+  const s = DIRECTOR.replace("8 to 15 words fixing how they always sound: gender, age, pitch, pace, accent, texture", VOICE_WORDS)
+    .replace("Every passage's first change starts", `- "pace": "slow", "normal" or "fast". Fast for eager chatter and rising action; slow for weight, sleepiness, a line that must land.
+- "pause_after": "none", "beat" (a short dramatic pause after this stretch) or "long" (let it sink in). Use beats sparingly, where a good reader would hold.
+Catch irony, understatement and subtext: a dry line is played dry, not flat. <before> is the text just before these passages, for context only; don't mark it.
+Every passage's first change starts`)
+    .replace(`"style":"…","level":1}`, `"style":"…","level":1,"pace":"normal","pause_after":"none"}`);
+  if (s === DIRECTOR || !s.includes(VOICE_WORDS) || !s.includes('"pause_after":"none"}')) throw new Error("the director's instructions changed shape; update DESKTOP_DIRECTOR");
+  return s;
+})();
+const CASTING = `You cast an audiobook. Some people speak in the book but have no voice yet. For each name: if it is another name for someone already in the cast (a nickname, a surname, a title), give "same_as" with that cast name. Otherwise give "voice": ${VOICE_WORDS}. Base it on the passages; keep it believable. Reply with JSON only: {"people":[{"name":"…","same_as":"…"} or {"name":"…","voice":"…"}]}`;
 const CASTING_SCHEMA = { type: "object", required: ["people"], properties: { people: { type: "array", items: { type: "object", required: ["name"], properties: { name: { type: "string" }, same_as: { type: "string" }, voice: { type: "string" } } } } } };
 
 interface Cast { people: Character[]; aliases: Record<string, string> }
@@ -162,27 +223,41 @@ async function direct(b: Book, list: number[], stop: () => boolean) {
     }
     const passages = batch.map((i) => b.chunks[i].text);
     const req = directionRequest(b.title, "", passages, cast.people);
+    // the paragraphs just before, so a scene's mood and who's talking carry over
+    let before = "";
+    for (let i = batch[0] - 1; i >= 0 && before.length < 2500; i--) before = b.chunks[i].text + "\n\n" + before;
+    const text = before ? `${req.text.replace(/\n\n<passage n="1">/, `\n\n<before>\n${before.trim().slice(-2500)}\n</before>\n\n<passage n="1">`)}` : req.text;
     let marks, newCast: Character[];
     try {
-      ({ marks, newCast } = parseDirections(await chat(DIRECTOR, req.text, req.maxTokens, MARKS_SCHEMA), passages));
+      ({ marks, newCast } = parseDirections(await chat(DESKTOP_DIRECTOR, text, Math.round(req.maxTokens * 1.4) + 200, MARKS_SCHEMA), passages));
     } catch (e) { log("director failed, reading plainly:", e); marks = passages.map(() => []); newCast = []; }
     for (const c of newCast) if (!who(cast, c.name)) cast.people.push(c);
+    // who says each line: asked quote by quote, with the conversation around it (the director often gets this wrong)
+    const paras = b.chunks.map((c) => c.text);
+    let said = new Map<string, string>();
+    try {
+      said = await attribute(chat, { title: b.title, paras, from: batch[0], to: batch[batch.length - 1] + 1, cast: cast.people,
+        known: knownSpeakers(paras, dirs, batch[0] - 40, batch[0]), log });
+    } catch (e) { log("speakers failed, keeping the director's:", e); }
     // anyone who speaks without a voice gets one (or is matched to someone already cast) before a word is voiced
-    const unknown = [...new Set(marks.flat().map((m) => m.speaker ?? "").filter((s) => s && !/^narrat/i.test(s) && !who(cast, s)))];
+    const unknown = [...new Set([...said.values(), ...marks.flat().map((m) => m.speaker ?? "")].filter((s) => s && !/^narrat/i.test(s) && !who(cast, s)))];
     if (unknown.length) {
       try {
         const castText = cast.people.map((c) => `- ${c.name}: ${c.voice}`).join("\n") || "(nobody yet)";
-        const j = JSON.parse(await chat(CASTING, `Book: ${b.title}\n\n<cast>\n${castText}\n</cast>\n\nNeed voices: ${unknown.join(", ")}\n\n${passages.join("\n\n")}`, 600, CASTING_SCHEMA)) as { people: { name: string; same_as?: string; voice?: string }[] };
+        const j = JSON.parse(await chat(CASTING, `Book: ${b.title}\n\n<cast>\n${castText}\n</cast>\n\nNeed voices: ${unknown.join(", ")}\n\n${passages.join("\n\n")}`, 900, CASTING_SCHEMA)) as { people: { name: string; same_as?: string; voice?: string }[] };
         for (const p of j.people ?? []) {
           const same = p.same_as && who(cast, p.same_as);
           if (same) cast.aliases[p.name.toLowerCase()] = same.name;
-          else if (p.voice && !who(cast, p.name)) cast.people.push({ name: p.name.trim().slice(0, 60), voice: p.voice.trim().slice(0, 160) });
+          else if (p.voice && !who(cast, p.name)) cast.people.push({ name: p.name.trim().slice(0, 60), voice: p.voice.trim().slice(0, 400) });
         }
       } catch (e) { log("casting failed:", e); }
     }
     batch.forEach((i, n) => {
       const named = marks[n].map((m) => ({ ...m, speaker: m.speaker && !/^narrat/i.test(m.speaker) ? who(cast, m.speaker)?.name ?? "narrator" : "narrator" }));
-      dirs[i] = cutIntoStretches(b.chunks[i].text, named, cast.people);
+      const directed = cutIntoStretches(b.chunks[i].text, named, cast.people);
+      // narration is the narrator's and each quote its speaker's; if the speaker pass couldn't tell, the director's guess
+      dirs[i] = speakerStretches(b.chunks[i].text, i, directed, new Map([...said].map(([k, v]) => [k, who(cast, v)?.name ?? v])),
+        (q, d) => (d.speaker !== "narrator" ? d.speaker : (log(`nobody found for ${q.text.slice(0, 50)}`), "narrator")));
     });
     writeJson(directionsFile(b), dirs);
     writeJson(castFile(b), cast);
@@ -195,9 +270,15 @@ interface WorkerReply { id: number; ok: boolean; error?: string; [k: string]: un
 async function startWorker() {
   if (worker) return;
   log("voice: loading");
-  const p = spawn(cfg.python, [path.join(import.meta.dirname, "voice_worker.py"), cfg.voiceModel, cfg.speakerModel], {
-    env: { ...process.env, MIOPEN_FIND_MODE: "1", PYTHONUNBUFFERED: "1" }, stdio: ["pipe", "pipe", "inherit"],
-  });
+  if (onPod) await ensurePod();
+  const p = onPod
+    ? pod.spawnRemote("cd /workspace/br && { [ -d /opt/hf ] && export HF_HOME=/opt/hf; true; } && ALIVE_FILE=/workspace/br/alive PYTHONUNBUFFERED=1 python3 voice_worker.py none")
+    : spawn(cfg.python, [WORKER, cfg.voiceModel], {
+      // AMD_SERIALIZE_KERNEL: without it MIOpen fails at random on this card ("hipEventCreate failed")
+      env: { ...process.env, MIOPEN_FIND_MODE: "1", AMD_SERIALIZE_KERNEL: "3", PYTHONUNBUFFERED: "1", PYTHONPATH: [cfg.chatterbox, process.env.PYTHONPATH].filter(Boolean).join(path.delimiter) },
+      stdio: ["pipe", "pipe", "inherit"],
+    });
+  uploaded.clear();
   const w = { p, next: 1, waiting: new Map<number, (r: WorkerReply) => void>(), buf: "" };
   worker = w;
   p.stdout!.on("data", (d) => {
@@ -217,13 +298,15 @@ async function startWorker() {
   const r = await ask({ op: "ping" });
   if (!r.ok) throw new Error(r.error);
 }
-async function stopWorker() {
+async function stopWorker(final = false) {
+  if (onPod && !final) return;
   if (!worker) return;
   const p = worker.p; worker = undefined;
   p.kill();
   await new Promise((ok) => (p.exitCode !== null ? ok(0) : p.once("exit", ok)));
   await sleep(1500);
 }
+const uploaded = new Set<string>(); // voice samples the pod's worker already has
 function ask(msg: object): Promise<WorkerReply> {
   const w = worker;
   if (!w) return Promise.resolve({ id: 0, ok: false, error: "the voice isn't running" });
@@ -231,50 +314,185 @@ function ask(msg: object): Promise<WorkerReply> {
   return new Promise((ok) => { w.waiting.set(id, ok); w.p.stdin!.write(JSON.stringify({ ...msg, id }) + "\n"); });
 }
 
-/** How a stretch is read. One narrator reads everything, as in a studio audiobook: a character's
- *  lines are performed in the narrator's own voice, shaded toward how that character sounds. */
-function performance(cast: Cast, speaker: string, mood: string) {
-  const c = speaker === "narrator" ? undefined : who(cast, speaker);
-  return c ? `voicing ${c.name}'s line, suggesting ${c.voice} through the narrator's own voice (a shading, not an impression): ${mood}` : mood;
+/* ---------- character voices: a sample each, made once per book and kept ---------- */
+const voicesDir = (b: Book) => path.join(dirOf(b.id), "voices");
+const voiceFile = (b: Book, name: string) => path.join(voicesDir(b), `${name.replace(/[^\w.-]+/g, "_").toLowerCase()}.wav`);
+
+let elevenKey: string | undefined | null = null; // null: not looked up yet
+function elevenLabsKey() {
+  if (elevenKey !== null) return elevenKey;
+  elevenKey = process.env.ELEVENLABS_API_KEY?.trim() || undefined;
+  // set as a Windows user variable after this window opened: read it from there (never logged)
+  if (!elevenKey && process.platform === "win32") {
+    try { elevenKey = execFileSync("powershell", ["-NoProfile", "-Command", "[Environment]::GetEnvironmentVariable('ELEVENLABS_API_KEY','User')"], { encoding: "utf8" }).trim() || undefined; } catch { /* none */ }
+  }
+  return elevenKey;
+}
+let elevenRefused = ""; // why ElevenLabs said no (e.g. needs a paid plan); then Qwen makes samples for the rest of this run
+
+const RECORDING = "Recorded close to a good studio microphone for an audiobook: clean, dry, full and natural sound, no reverb, no music, no radio, phone or vintage effect.";
+/** A character's sample from ElevenLabs Voice Design (the first of its previews). Throws with the reason if it can't. */
+async function elevenLabsVoice(c: Character, b: Book, sample: string, out: string) {
+  const key = elevenLabsKey();
+  if (!key) throw new Error("no ElevenLabs key");
+  // Naming the book gets the prompt blocked ("doesn't follow our safety guidelines"), so the description goes alone
+  // ...and every voice asks for the same recording, so the cast sounds like one studio
+  const desc = `${c.voice.replace(/\.?\s*$/, "")}. ${RECORDING}`.slice(0, 1000);
+  const design = (withSample: boolean) => fetch("https://api.elevenlabs.io/v1/text-to-voice/design", {
+    method: "POST", headers: { "xi-api-key": key, "content-type": "application/json" },
+    body: JSON.stringify(withSample ? { voice_description: desc, text: sample.slice(0, 1000), model_id: "eleven_multilingual_ttv_v2" }
+      : { voice_description: desc, auto_generate_text: true, model_id: "eleven_multilingual_ttv_v2" }),
+  });
+  let r = await design(sample.length >= 100);
+  let j = (await r.json().catch(() => ({}))) as { previews?: { audio_base_64: string }[]; detail?: { message?: string; status?: string; code?: string } | string };
+  // a blocked prompt is about this one character (perhaps the sample's words): try once more with ElevenLabs' own text
+  if (!r.ok && typeof j.detail === "object" && j.detail?.status === "blocked_generation" && sample.length >= 100) {
+    r = await design(false);
+    j = (await r.json().catch(() => ({}))) as typeof j;
+  }
+  if (!r.ok || !j.previews?.length) {
+    const d = typeof j.detail === "object" ? j.detail : undefined;
+    const why = typeof j.detail === "string" ? j.detail : d?.message ?? `HTTP ${r.status}`;
+    // the account can't do it (no key, no paid plan, out of credits): stop asking for the rest of this run
+    if (r.status === 401 || r.status === 402 || (r.status === 403 && d?.status !== "blocked_generation")) elevenRefused = why;
+    throw new Error(`ElevenLabs: ${why}`);
+  }
+  const mp3 = out.replace(/\.wav$/, ".mp3");
+  fs.writeFileSync(mp3, Buffer.from(j.previews![0].audio_base_64, "base64"));
+  await run(cfg.ffmpeg, ["-y", "-loglevel", "error", "-i", mp3, "-ar", "24000", "-ac", "1", out]);
+}
+
+/** Make sure everyone who speaks in [stretches] has a voice sample. */
+async function ensureVoices(b: Book, cast: Cast, stretches: Stretch[]) {
+  fs.mkdirSync(voicesDir(b), { recursive: true });
+  const names = [...new Set(stretches.map((s) => s.speaker).filter((s) => s !== "narrator"))];
+  for (const name of names) {
+    const c = who(cast, name);
+    const out = c && voiceFile(b, c.name);
+    if (!c || !out || fs.existsSync(out)) continue;
+    // their own words make the best sample text (the designer reads them in that voice)
+    const lines = stretches.filter((s) => s.speaker === name).map((s) => s.text.replace(/[“”"]/g, "").trim());
+    const sample = lines.join(" ").slice(0, 600);
+    if (!elevenRefused) {
+      try { await elevenLabsVoice(c, b, sample, out); log(`voice for ${c.name}: ElevenLabs`); continue; }
+      catch (e) { log(`voice for ${c.name}:`, e instanceof Error ? e.message : e); }
+    }
+    b.note = `Character voices made locally${elevenRefused ? ` (ElevenLabs: ${elevenRefused})` : ""}`;
+    const text = sample.length >= 60 ? sample.slice(0, 300) : "I have said what I came to say, and I shall not say it twice. Now, if you will excuse me, there is a great deal still to be done today.";
+    const r = onPod ? { ok: false, error: "no voice designer on the pod" } : await ask({ op: "design", voice: c.voice, text, out });
+    // no sample: the narrator reads their lines (better than stopping the book)
+    if (!r.ok) { log(`voice for ${c.name}: none (${r.error}); the narrator reads them`); continue; }
+    log(`voice for ${c.name}: made locally`);
+  }
+}
+
+/** How strongly a stretch is performed: the director's level (1 to 5) turns Chatterbox's dials. */
+const DIALS: Record<number, { exaggeration: number; cfg: number }> = {
+  1: { exaggeration: 0.55, cfg: 0.45 }, 2: { exaggeration: 0.6, cfg: 0.42 }, 3: { exaggeration: 0.65, cfg: 0.4 }, // level 1 is most narration: not flat
+  4: { exaggeration: 0.75, cfg: 0.35 }, 5: { exaggeration: 0.8, cfg: 0.3 }, // past 0.8 it crackles
+};
+const TEMPO = { slow: 0.92, normal: 1, fast: 1.08 } as const;
+const PAUSE = { none: 0, beat: 500, long: 1100 } as const;
+
+/** Only the words inside quote marks are a character's: "said his lady to him one day" between two
+ *  of her lines is the narrator's, and so is a stretch with no quotes at all ("Mr. Bennet replied
+ *  that he had not."). The director often hands a whole paragraph to whoever speaks in it. */
+function splitSpeech(s: Stretch): Stretch[] {
+  if (s.speaker === "narrator") return [s];
+  // double quotes, or British ‘single’ ones (a ’ followed by a letter is an apostrophe, not the end)
+  const bits = s.text.split(/(“[^”]*”?|"[^"]*"?|‘(?:[^’]|’(?=\w))*’?)/).map((t) => t.trim()).filter((t) => /\w/.test(t));
+  if (bits.length === 1 && !/^[“"‘]/.test(bits[0])) return [{ ...s, speaker: "narrator", level: 1, pace: "normal", sound: undefined }];
+  let first = true;
+  const out = bits.map((t) => {
+    const quoted = /^[“"‘]/.test(t);
+    const piece: Stretch = quoted ? { ...s, text: t, pause: "none", sound: first ? s.sound : undefined }
+      : { ...s, text: t, speaker: "narrator", level: 1, pace: "normal", pause: "none", sound: undefined };
+    if (quoted) first = false;
+    return piece;
+  });
+  out[out.length - 1].pause = s.pause;
+  return out;
 }
 
 /** Voice paragraphs [list] (already directed), a few at a time, in order. */
 async function voice(b: Book, list: number[], stop: () => boolean) {
-  const dirs = readJson<Record<number, Stretch[]>>(directionsFile(b), {});
+  const dirs = Object.fromEntries(Object.entries(readJson<Record<number, Stretch[]>>(directionsFile(b), {})).map(([k, v]) => [k, v.flatMap(splitSpeech)])) as Record<number, Stretch[]>;
   const cast = readJson<Cast>(castFile(b), { people: [], aliases: {} });
   const todo = list.filter((i) => !isDone(b, i) && dirs[i]);
   if (!todo.length) return;
   await startWorker();
+  await ensureVoices(b, cast, todo.flatMap((i) => dirs[i]));
   fs.mkdirSync(path.join(dirOf(b.id), "clips"), { recursive: true });
-  fs.mkdirSync(path.join(dirOf(b.id), "refs"), { recursive: true });
-  // about 12 stretches a go: several paragraphs at once is much faster than one at a time
+  const refOf = (s: Stretch) => {
+    const c = s.speaker === "narrator" ? undefined : who(cast, s.speaker);
+    const f = c && voiceFile(b, c.name);
+    return f && fs.existsSync(f) ? f : cfg.narratorVoice;
+  };
   for (let k = 0; k < todo.length && !stop();) {
     const group: number[] = [];
     let stretches = 0;
     while (k < todo.length && (group.length === 0 || stretches + dirs[todo[k]].length <= 14)) { stretches += dirs[todo[k]].length; group.push(todo[k++]); }
-    const items = group.flatMap((i) => dirs[i].map((s, n) => ({
-      chunk: i, n, text: s.text, voice: cfg.narrator, mood: performance(cast, s.speaker, s.mood),
-      ref: path.join(dirOf(b.id), "refs", "narrator.npy"), // every line is checked against the narrator's voice
-    })));
     const out = path.join(dirOf(b.id), "work");
     fs.mkdirSync(out, { recursive: true });
-    const r = await ask({ op: "lines", items: items.map((x) => ({ text: x.text, voice: x.voice, mood: x.mood, ref: x.ref, out: path.join(out, `${x.chunk}-${x.n}.wav`) })) });
-    if (!r.ok) throw new Error(r.error);
+    const items = group.flatMap((i) => dirs[i].map((s, n) => ({
+      text: s.text, ref: refOf(s), ...DIALS[Math.min(5, Math.max(1, s.level ?? 1))], out: path.join(out, `${i}-${n}.wav`),
+    })));
+    if (onPod) {
+      // the pod has its own copy of each voice sample; lines come back inside the reply
+      for (const ref of new Set(items.map((x) => x.ref))) {
+        const remote = `voices/${b.id.replace(/[^\w.-]/g, "_")}/${path.basename(ref)}`;
+        if (!uploaded.has(remote)) {
+          const u = await ask({ op: "put", path: remote, data: fs.readFileSync(ref).toString("base64") });
+          if (!u.ok) throw new Error(u.error);
+          uploaded.add(remote);
+        }
+      }
+      const r = await ask({ op: "lines", inline: true, items: items.map((x, k) => ({ ...x, ref: `voices/${b.id.replace(/[^\w.-]/g, "_")}/${path.basename(x.ref)}`, out: `work/${k}.wav` })) });
+      if (!r.ok) throw new Error(r.error);
+      (r.audio as string[]).forEach((a, k) => fs.writeFileSync(items[k].out, Buffer.from(a, "base64")));
+    } else {
+      const r = await ask({ op: "lines", items });
+      if (!r.ok) throw new Error(r.error);
+    }
     for (const i of group) {
-      const parts = dirs[i].map((_, n) => path.join(out, `${i}-${n}.wav`));
-      await joinAndEncode(parts, b.chunks[i].pause, clipFile(b, i));
-      parts.forEach((f) => fs.rmSync(f, { force: true }));
+      const parts = dirs[i].map((s, n) => ({ file: path.join(out, `${i}-${n}.wav`), tempo: TEMPO[s.pace ?? "normal"], pauseAfter: PAUSE[s.pause ?? "none"] }));
+      // a pause the director asked for after a paragraph's last stretch goes before the next paragraph
+      const prev = dirs[i - 1]?.[dirs[i - 1].length - 1];
+      await joinAndEncode(parts, b.chunks[i].pause + PAUSE[prev?.pause ?? "none"], clipFile(b, i));
+      parts.forEach((p) => fs.rmSync(p.file, { force: true }));
     }
   }
 }
 
-/** One paragraph's stretches joined (short breath between), the pause before it added, as AAC. */
-function joinAndEncode(parts: string[], pauseMs: number, out: string): Promise<void> {
-  // edges trimmed of the voice's own loose quiet; then our pause in front and a breath between stretches
-  const inputs = parts.flatMap((f) => ["-i", f]);
+const run = (cmd: string, args: string[]) => new Promise<void>((ok, fail) => {
+  const p = spawn(cmd, args, { stdio: ["ignore", "ignore", "pipe"] });
+  let err = "";
+  p.stderr!.on("data", (d) => (err += d));
+  p.on("exit", (code) => (code === 0 ? ok() : fail(new Error(`${path.basename(cmd)}: ${err}`))));
+});
+
+/** One paragraph's stretches joined (a breath between, plus any pause the director asked for), each at
+ *  its pace, the pause before the paragraph added, as AAC. */
+/** A stretch's loudness (integrated LUFS), so every voice can be brought to the same level. */
+function loudness(file: string): Promise<number | undefined> {
+  return new Promise((ok) => {
+    const p = spawn(cfg.ffmpeg, ["-hide_banner", "-nostats", "-i", file, "-af", "ebur128=framelog=quiet", "-f", "null", "-"], { stdio: ["ignore", "ignore", "pipe"] });
+    let err = "";
+    p.stderr!.on("data", (d) => (err += d));
+    p.on("exit", () => { const m = /I:\s+(-?[\d.]+) LUFS/.exec(err.slice(err.lastIndexOf("Summary"))); ok(m && Number(m[1]) > -70 ? Number(m[1]) : undefined); });
+    p.on("error", () => ok(undefined));
+  });
+}
+const TARGET_LUFS = -18;
+
+async function joinAndEncode(parts: { file: string; tempo: number; pauseAfter: number }[], pauseMs: number, out: string): Promise<void> {
+  // edges trimmed of the voice's own loose quiet; each stretch brought to one loudness (voices differ by several dB);
+  // then our pause in front and a breath between stretches, and a limiter so nothing clips
+  const inputs = parts.flatMap((p) => ["-i", p.file]);
+  const gains = await Promise.all(parts.map(async (p) => { const l = await loudness(p.file); return l === undefined ? 0 : Math.max(-12, Math.min(12, TARGET_LUFS - l)); }));
   const trim = "silenceremove=start_periods=1:start_threshold=-45dB:start_silence=0.04,areverse,silenceremove=start_periods=1:start_threshold=-45dB:start_silence=0.12,areverse";
-  const chains = parts.map((_, n) => `[${n}:a]${trim}${n ? ",adelay=150" : ""}[p${n}]`);
-  const filter = `${chains.join(";")};${parts.map((_, n) => `[p${n}]`).join("")}concat=n=${parts.length}:v=0:a=1,adelay=${Math.max(0, Math.round(pauseMs))}[a]`;
+  const chains = parts.map((p, n) => `[${n}:a]aresample=24000,${trim},volume=${gains[n].toFixed(1)}dB${p.tempo !== 1 ? `,atempo=${p.tempo}` : ""}${n ? `,adelay=${150 + parts[n - 1].pauseAfter}` : ""}[p${n}]`);
+  const filter = `${chains.join(";")};${parts.map((_, n) => `[p${n}]`).join("")}concat=n=${parts.length}:v=0:a=1,alimiter=limit=0.84:level=false,adelay=${Math.max(0, Math.round(pauseMs))}[a]`;
   return new Promise((ok, fail) => {
     const tmp = out + ".tmp.m4a";
     const p = spawn(cfg.ffmpeg, ["-y", "-loglevel", "error", ...inputs, "-filter_complex", filter, "-map", "[a]", "-c:a", "aac", "-b:a", "64k", "-ac", "1", tmp], { stdio: ["ignore", "ignore", "pipe"] });
@@ -295,6 +513,7 @@ async function work() {
       if (!b) break;
       const v = b.version;
       const stop = () => !b.running || b.version !== v;
+      lastPodBook = b;
       try {
         // the first stretch is short, so listening can start soon; after that, about an hour of reading at a go
         const pending = order(b).filter((i) => !isDone(b, i));
@@ -308,18 +527,33 @@ async function work() {
         if (stop()) continue;
         await voice(b, window, stop);
         b.error = undefined;
+        failures.delete(b.id);
       } catch (e) {
         log("work failed:", e);
         b.error = e instanceof Error ? e.message : String(e);
+        await stopWorker(true); await stopLlama(true);
+        if (onPod) { await releasePod(b); }
+        // keeps failing: stop, so a broken setup can't rent pod after pod
+        const n = (failures.get(b.id) ?? 0) + 1;
+        failures.set(b.id, n);
+        if (n >= 3) { b.running = false; b.error = `Stopped after ${n} failures in a row: ${b.error}`; failures.delete(b.id); }
         saveBook(b);
-        await stopWorker(); await stopLlama();
-        await sleep(30_000); // a GPU hiccup: wait, then carry on where it stopped
+        await sleep(30_000); // a hiccup: wait, then carry on where it stopped
       }
     }
   } finally {
-    await stopWorker(); await stopLlama();
+    await stopWorker(true); await stopLlama(true);
+    if (onPod) await releasePod(lastPodBook);
     busy = false;
   }
+}
+const failures = new Map<string, number>();
+let lastPodBook: Book | undefined;
+/** Delete the pod and note what it cost against the book it worked on. */
+async function releasePod(b?: Book) {
+  podReady = false;
+  const usd = await pod.release();
+  if (b && usd > 0) { b.podUsd = (b.podUsd ?? 0) + usd; b.note = `RunPod so far: about $${b.podUsd.toFixed(2)}`; saveBook(b); }
 }
 const sleep = (ms: number) => new Promise((ok) => setTimeout(ok, ms));
 
@@ -405,5 +639,7 @@ ${row("Desktop address", addr)}${row("Desktop code", cfg.token)}`);
 }).listen(cfg.port, "127.0.0.1", () => {
   log(`book-reader desktop on http://127.0.0.1:${cfg.port}`);
   log(`desktop code for the phone's Settings is in ${CONFIG} ("token")`);
-  void work();
+  log(`GPU work runs ${onPod ? "on RunPod" : "on this computer"}`);
+  // a pod left running by a server that stopped mid-book is deleted before anything new starts
+  void (onPod ? pod.cleanUpLeftover() : Promise.resolve()).then(() => work());
 });

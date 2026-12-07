@@ -12,7 +12,12 @@ Every passage's first change starts at its first words. Narration after a line o
 The cast lists the characters already given a voice, by name. Always reuse those names (never a second name for the same person). For anyone who speaks and isn't in the cast yet, add them under "cast" with "name" (their usual name in the book) and "voice": 8 to 15 words fixing how they always sound: gender, age, pitch, pace, accent, texture (for example "woman in her thirties, low warm voice, unhurried, faint Scottish lilt"). Base it on what the book says about them; keep it believable.
 Reply with JSON only: {"cast":[{"name":"…","voice":"…"}],"p":[[{"at":"…","speaker":"narrator","style":"…","level":1}],[…]]}, one array per passage, in order. "cast" holds only new characters.`;
 
-export interface ToneMark { at: string; style: string; level: number; speaker?: string }
+export interface ToneMark { at: string; style: string; level: number; speaker?: string; pace?: Pace; pause?: Pause; sound?: string }
+/** Extra direction the desktop voice can follow (the cloud voice ignores them). */
+export type Pace = "slow" | "normal" | "fast";
+export type Pause = "none" | "beat" | "long";
+/** Non-verbal sounds the desktop voice can make before a line. */
+export const SOUNDS = ["sigh", "chuckle", "laugh", "gasp", "groan", "sniff", "clear throat"];
 /** How a character always sounds, so their lines are voiced the same way every time. */
 export interface Character { name: string; voice: string }
 
@@ -38,7 +43,7 @@ export function parseDirections(reply: string, passages: string[]): { marks: Ton
     if (Array.isArray(j.cast))
       newCast = (j.cast as Record<string, unknown>[])
         .filter((c) => c && typeof c.name === "string" && typeof c.voice === "string" && c.name.trim() && c.voice.trim())
-        .map((c) => ({ name: String(c.name).trim().slice(0, 60), voice: String(c.voice).trim().slice(0, 160) }));
+        .map((c) => ({ name: String(c.name).trim().slice(0, 60), voice: String(c.voice).trim().slice(0, 400) }));
   } catch { /* fall back below */ }
   const marks = passages.map((_, i) => {
     const list = Array.isArray(parsed[i]) ? (parsed[i] as Record<string, unknown>[]) : [];
@@ -49,6 +54,9 @@ export function parseDirections(reply: string, passages: string[]): { marks: Ton
         style: String(m.style ?? "calm, even narration").slice(0, 80),
         level: Math.min(5, Math.max(1, Math.round(Number(m.level) || 1))),
         speaker: typeof m.speaker === "string" ? m.speaker.trim().slice(0, 60) : undefined,
+        pace: (["slow", "normal", "fast"] as const).find((x) => x === m.pace),
+        pause: (["none", "beat", "long"] as const).find((x) => x === m.pause_after),
+        sound: SOUNDS.find((x) => x === m.sound),
       }));
   });
   return { marks, newCast };
@@ -80,7 +88,7 @@ const norm = (s: string) => s.toLowerCase().replace(/[“”"‘’'`]/g, "'").r
 /** Cut a passage at each mark's opening words (found in order; marks that can't be found are dropped). */
 /** One stretch of a passage and how it's read: who speaks it (a cast name, or "narrator"), the mood,
  *  and the whole direction as the cloud voice is told it. */
-export interface Stretch { text: string; speaker: string; mood: string; style: string }
+export interface Stretch { text: string; speaker: string; mood: string; style: string; level?: number; pace?: Pace; pause?: Pause; sound?: string }
 
 const moodOf = (m: ToneMark) => (m.level <= 1 ? m.style : `${m.style}, ${STRENGTH[m.level]}`);
 const speakerOf = (m: ToneMark, cast: Character[]) =>
@@ -113,7 +121,7 @@ export function cutIntoStretches(text: string, marks: ToneMark[], cast: Characte
     // ("Pip asked," between two of Pip's lines stays the narrator's)
     const last = out[out.length - 1];
     if (last && piece.split(" ").length < 3 && last.speaker === speaker) { last.text += ` ${piece}`; return; }
-    out.push({ text: piece, speaker, mood: moodOf(c.m), style: styleText(c.m, cast) });
+    out.push({ text: piece, speaker, mood: moodOf(c.m), style: styleText(c.m, cast), level: c.m.level, pace: c.m.pace, pause: c.m.pause, sound: c.m.sound });
   });
   return out;
 }
