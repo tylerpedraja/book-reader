@@ -214,7 +214,7 @@ export async function settingsView(root: HTMLElement) {
           h("div", { class: "row stack" }, h("label", { for: "desktop-url" }, "Desktop address"), deskUrl),
           h("div", { class: "row stack" }, h("label", { for: "desktop-code" }, "Desktop code"), deskCode),
         ),
-        h("p", { class: "muted small" }, "Your always-on computer can make a book’s whole audiobook with its own voice, free. Turn it on per book under Aa while reading; you can listen while it’s still being made. The code is in the desktop’s config.json and stays on this phone."),
+        h("p", { class: "muted small" }, "Your always-on computer can have a book’s whole audiobook made, with a voice for every character, on rented RunPod GPUs: about $2–6 a book. Turn it on per book under Aa while reading; you can listen while it’s still being made. The code is in the desktop’s config.json and stays on this phone."),
       ),
 
       h("section", { class: "section" },

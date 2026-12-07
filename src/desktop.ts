@@ -1,4 +1,4 @@
-// The reader's own desktop computer, making audiobooks with its local voice (desktop/server.ts).
+// The reader's own computer, the hub that makes audiobooks on rented RunPod GPUs (desktop/server.ts).
 // Reached over the reader's private network (Tailscale); only the desktop code from its config
 // goes with each request — never the Gemini key.
 import { getSettings } from "./db";

@@ -1,8 +1,9 @@
-// The desktop audiobook maker. The phone sends a book's paragraphs; this works through them with a
-// local director (llama.cpp) and the local voice (Chatterbox, in voice_worker.py), and the phone
-// streams the finished paragraphs back as they're made. The one thing that goes to the internet:
-// a new character's description, to ElevenLabs Voice Design, once, to get their voice sample
-// (key in the ELEVENLABS_API_KEY user variable; without it, or if refused, Qwen makes the sample here).
+// The audiobook maker's hub. The phone sends a book's paragraphs; this rents a RunPod GPU pod
+// (pod.ts) and works through them there: the director (llama.cpp), who says each line (speakers.ts)
+// and the voice (Chatterbox, in voice_worker.py). Nothing heavy runs on this computer. The phone
+// streams the finished paragraphs back as they're made. A new character's description goes to
+// ElevenLabs Voice Design once, to get their voice sample (key in the ELEVENLABS_API_KEY user
+// variable; without it, or if refused, the narrator reads that character's lines).
 //
 // Run: node desktop/server.ts   (Node 24+; settings in %USERPROFILE%\book-reader-local\config.json)
 // It listens on 127.0.0.1 only; `tailscale serve` puts it on your private network over HTTPS.
@@ -23,19 +24,12 @@ interface Config {
   port: number;
   token: string;             // the phone sends this with every request
   origins: string[];         // pages allowed to call this server
-  llamaServer: string;       // llama-server.exe
-  llmModel: string;          // the director's model (gguf)
-  python: string;            // python with torch + qwen_tts
-  chatterbox: string;        // folder with the chatterbox package (added to PYTHONPATH)
   narratorVoice: string;     // the narrator's voice sample (wav), copied for every line he reads
-  gpu: "runpod" | "local";   // where the director and voice run: a rented RunPod pod (started and deleted per run), or here
-  runpodctl: string;         // RunPod's command line (its key lives in %USERPROFILE%\.runpod\config.toml)
+  runpodctl: string;        // RunPod's command line (its key lives in %USERPROFILE%\.runpod\config.toml)
   podSshKey: string;
   podGpus: string[];         // tried in order
   podImage: string;
   podMaxHours: number;       // a pod deletes itself after this long whatever happens
-  voiceModel: string;        // Qwen3-TTS VoiceDesign folder (makes a character's sample if ElevenLabs can't)
-  speakerModel: string;      // WavLM speaker-verification folder (keeps voices consistent)
   ffmpeg: string;
   narrator: string;          // how the narrator always sounds
 }
@@ -44,19 +38,12 @@ function loadConfig(): Config {
     port: 8790,
     token: crypto.randomBytes(24).toString("base64url"),
     origins: ["https://tylerpedraja.github.io", "http://localhost:5180", "http://localhost:5173"],
-    llamaServer: path.join(HOME, "llama", "llama-server.exe"),
-    llmModel: path.join(HOME, "models", "llm", "Qwen3-14B-Q4_K_M.gguf"),
-    python: path.join(HOME, "tts-venv", "Scripts", "python.exe"),
-    chatterbox: path.join(HOME, "cb-pkgs"),
     narratorVoice: path.join(HOME, "voices", "narrator.wav"),
-    gpu: "runpod",
     runpodctl: "runpodctl",
     podSshKey: path.join(os.homedir(), ".runpod", "ssh", "runpodctl-ssh-key"),
     podGpus: ["NVIDIA GeForce RTX 4090", "NVIDIA RTX A6000", "NVIDIA GeForce RTX 3090", "NVIDIA L40", "NVIDIA GeForce RTX 5090"],
     podImage: "ghcr.io/tylerpedraja/book-reader-pod:latest", // built from desktop/pod/Dockerfile; cuts pod setup to a few minutes
     podMaxHours: 12,
-    voiceModel: path.join(HOME, "models", "Qwen3-TTS-12Hz-1.7B-VoiceDesign"),
-    speakerModel: path.join(HOME, "models", "wavlm-base-plus-sv"),
     ffmpeg: "ffmpeg",
     narrator: "Man in his fifties; warm, low, resonant voice; measured, unhurried audiobook narrator; neutral American accent",
   };
@@ -88,8 +75,8 @@ interface Book {
   podUsd?: number;           // what RunPod pods have cost for this book, roughly
 }
 // stamp on everything made, so a later change of model or method never mixes into a book
-// (v3: Chatterbox, a voice sample per character, director gives pace/pauses/sounds)
-const RENDER_STAMP = "chatterbox|director-v3|cast-voices-v1";
+// (v4: a speaker pass decides who says each quote; text tidied and dials calmed so statements end like statements)
+const RENDER_STAMP = "chatterbox|director-v4|speakers|calm-endings";
 
 const dirOf = (id: string) => path.join(BOOKS, id.replace(/[^\w.-]/g, "_"));
 const readJson = <T>(f: string, fallback: T): T => { try { return JSON.parse(fs.readFileSync(f, "utf8")) as T; } catch { return fallback; } };
@@ -120,8 +107,7 @@ function progress(b: Book) {
   return { id: b.id, title: b.title, stamp: RENDER_STAMP, total: b.chunks.length, done, readyFrom: b.startAt, readyTo: (b.startAt + ahead) % Math.max(1, b.chunks.length), aheadCount: ahead, running: b.running, error: b.error, note: b.note };
 }
 
-/* ---------- where the GPU work runs: a rented RunPod pod, or this computer ---------- */
-const onPod = cfg.gpu === "runpod";
+/* ---------- where the GPU work runs: a rented RunPod pod, started and deleted per run ---------- */
 const pod = new PodRunner(
   { runpodctl: cfg.runpodctl, sshKey: cfg.podSshKey, gpus: cfg.podGpus, image: cfg.podImage, idleMinutes: 20, maxHours: cfg.podMaxHours },
   path.join(HOME, "pod.json"), log);
@@ -134,37 +120,17 @@ async function ensurePod() {
   podReady = true;
 }
 
-/* ---------- the director (local LLM, on the GPU while it works) ---------- */
-let llama: ChildProcess | undefined;
+/* ---------- the director (llama-server on the pod, reached through the ssh tunnel) ---------- */
 const LLAMA_PORT = cfg.port + 1;
 async function startLlama() {
-  if (onPod) {
-    // on the pod llama-server stays up beside the voice; here it's only the tunnel to check
-    await ensurePod();
-    for (let i = 0; i < 30; i++) {
-      try { if ((await fetch(`http://127.0.0.1:${LLAMA_PORT}/health`)).ok) return; } catch { /* not yet */ }
-      await sleep(2000);
-    }
-    podReady = false;
-    throw new Error("can't reach the director on the pod");
-  }
-  if (llama) return;
-  log("director: loading");
-  llama = spawn(cfg.llamaServer, ["-m", cfg.llmModel, "-ngl", "99", "--device", "Vulkan0", "-c", "8192", "--port", String(LLAMA_PORT), "--host", "127.0.0.1"], { stdio: "ignore" });
-  llama.on("exit", () => (llama = undefined));
-  for (let i = 0; i < 120; i++) {
-    await sleep(1000);
+  // llama-server stays up beside the voice on the pod; here it's only the tunnel to check
+  await ensurePod();
+  for (let i = 0; i < 30; i++) {
     try { if ((await fetch(`http://127.0.0.1:${LLAMA_PORT}/health`)).ok) return; } catch { /* not yet */ }
+    await sleep(2000);
   }
-  throw new Error("the director's model didn't start");
-}
-async function stopLlama(final = false) {
-  if (onPod && !final) return; // both fit on the pod's GPU: no swapping
-  if (!llama) return;
-  const p = llama; llama = undefined;
-  p.kill();
-  await new Promise((ok) => (p.exitCode !== null ? ok(0) : p.once("exit", ok)));
-  await sleep(1500); // let the GPU memory go
+  podReady = false;
+  throw new Error("can't reach the director on the pod");
 }
 async function chat(system: string, user: string, maxTokens: number, schema: object): Promise<string> {
   const r = await fetch(`http://127.0.0.1:${LLAMA_PORT}/v1/chat/completions`, {
@@ -264,20 +230,14 @@ async function direct(b: Book, list: number[], stop: () => boolean) {
   }
 }
 
-/* ---------- the voice (voice_worker.py, on the GPU while it works) ---------- */
+/* ---------- the voice (voice_worker.py on the pod, talked to over ssh) ---------- */
 let worker: { p: ChildProcess; next: number; waiting: Map<number, (r: WorkerReply) => void>; buf: string } | undefined;
 interface WorkerReply { id: number; ok: boolean; error?: string; [k: string]: unknown }
 async function startWorker() {
   if (worker) return;
   log("voice: loading");
-  if (onPod) await ensurePod();
-  const p = onPod
-    ? pod.spawnRemote("cd /workspace/br && { [ -d /opt/hf ] && export HF_HOME=/opt/hf; true; } && ALIVE_FILE=/workspace/br/alive PYTHONUNBUFFERED=1 python3 voice_worker.py none")
-    : spawn(cfg.python, [WORKER, cfg.voiceModel], {
-      // AMD_SERIALIZE_KERNEL: without it MIOpen fails at random on this card ("hipEventCreate failed")
-      env: { ...process.env, MIOPEN_FIND_MODE: "1", AMD_SERIALIZE_KERNEL: "3", PYTHONUNBUFFERED: "1", PYTHONPATH: [cfg.chatterbox, process.env.PYTHONPATH].filter(Boolean).join(path.delimiter) },
-      stdio: ["pipe", "pipe", "inherit"],
-    });
+  await ensurePod();
+  const p = pod.spawnRemote("cd /workspace/br && { [ -d /opt/hf ] && export HF_HOME=/opt/hf; true; } && ALIVE_FILE=/workspace/br/alive PYTHONUNBUFFERED=1 python3 voice_worker.py");
   uploaded.clear();
   const w = { p, next: 1, waiting: new Map<number, (r: WorkerReply) => void>(), buf: "" };
   worker = w;
@@ -298,8 +258,7 @@ async function startWorker() {
   const r = await ask({ op: "ping" });
   if (!r.ok) throw new Error(r.error);
 }
-async function stopWorker(final = false) {
-  if (onPod && !final) return;
+async function stopWorker() {
   if (!worker) return;
   const p = worker.p; worker = undefined;
   p.kill();
@@ -328,16 +287,17 @@ function elevenLabsKey() {
   }
   return elevenKey;
 }
-let elevenRefused = ""; // why ElevenLabs said no (e.g. needs a paid plan); then Qwen makes samples for the rest of this run
+let elevenRefused = ""; // why ElevenLabs said no (e.g. needs a paid plan); then the narrator reads new characters for the rest of this run
 
 const RECORDING = "Recorded close to a good studio microphone for an audiobook: clean, dry, full and natural sound, no reverb, no music, no radio, phone or vintage effect.";
 /** A character's sample from ElevenLabs Voice Design (the first of its previews). Throws with the reason if it can't. */
-async function elevenLabsVoice(c: Character, b: Book, sample: string, out: string) {
+class Blocked extends Error {}
+async function elevenLabsVoice(voice: string, sample: string, out: string) {
   const key = elevenLabsKey();
   if (!key) throw new Error("no ElevenLabs key");
   // Naming the book gets the prompt blocked ("doesn't follow our safety guidelines"), so the description goes alone
   // ...and every voice asks for the same recording, so the cast sounds like one studio
-  const desc = `${c.voice.replace(/\.?\s*$/, "")}. ${RECORDING}`.slice(0, 1000);
+  const desc = `${voice.replace(/\.?\s*$/, "")}. ${RECORDING}`.slice(0, 1000);
   const design = (withSample: boolean) => fetch("https://api.elevenlabs.io/v1/text-to-voice/design", {
     method: "POST", headers: { "xi-api-key": key, "content-type": "application/json" },
     body: JSON.stringify(withSample ? { voice_description: desc, text: sample.slice(0, 1000), model_id: "eleven_multilingual_ttv_v2" }
@@ -355,11 +315,40 @@ async function elevenLabsVoice(c: Character, b: Book, sample: string, out: strin
     const why = typeof j.detail === "string" ? j.detail : d?.message ?? `HTTP ${r.status}`;
     // the account can't do it (no key, no paid plan, out of credits): stop asking for the rest of this run
     if (r.status === 401 || r.status === 402 || (r.status === 403 && d?.status !== "blocked_generation")) elevenRefused = why;
-    throw new Error(`ElevenLabs: ${why}`);
+    throw d?.status === "blocked_generation" ? new Blocked(`ElevenLabs: ${why}`) : new Error(`ElevenLabs: ${why}`);
   }
   const mp3 = out.replace(/\.wav$/, ".mp3");
   fs.writeFileSync(mp3, Buffer.from(j.previews![0].audio_base_64, "base64"));
   await run(cfg.ffmpeg, ["-y", "-loglevel", "error", "-i", mp3, "-ar", "24000", "-ac", "1", out]);
+}
+
+/** Stock voices: a few general young-adult voices, made once and shared by every book, for characters
+ *  ElevenLabs won't design. Not based on any character; picked by sex, a different one per character. */
+const STOCK: Record<"female" | "male", string[]> = {
+  female: [
+    "Female, about twenty, from southern England, educated English accent. Light, bright and youthful voice, quick and lively.",
+    "Female, about twenty, from the English Midlands, soft regional accent. Gentle, slightly breathy young voice, a little shy.",
+    "Female, about twenty, from London, clear modern English accent. Bold, energetic young voice, laughs easily.",
+  ],
+  male: [
+    "Male, about twenty, from southern England, educated English accent. Light, clear young voice, earnest and quick.",
+    "Male, about twenty, from northern England, warm regional accent. Friendly, easygoing young voice.",
+    "Male, about twenty, from London, clear modern English accent. Lively, cheeky young voice, quick to joke.",
+  ],
+};
+const STOCK_TEXT = "Well, I suppose we shall have to see what happens. I can't say I mind very much either way, though I would rather know sooner than later. Is anyone else coming with us this afternoon, or is it only the two of us after all?";
+async function stockVoice(b: Book, c: Character) {
+  const sex = /^\W*male\b/i.test(c.voice) ? "male" : "female";
+  const dir = path.join(HOME, "voices", "stock");
+  fs.mkdirSync(dir, { recursive: true });
+  const usedFile = path.join(voicesDir(b), "stock.json"); // who already has which, so two characters don't share one
+  const used = readJson<Record<string, string>>(usedFile, {});
+  const files = STOCK[sex].map((_, n) => path.join(dir, `${sex}-${n + 1}.wav`));
+  const pick = files.find((f) => !Object.values(used).includes(path.basename(f))) ?? files[Object.keys(used).length % files.length];
+  if (!fs.existsSync(pick)) await elevenLabsVoice(STOCK[sex][files.indexOf(pick)], STOCK_TEXT, pick);
+  used[c.name] = path.basename(pick);
+  writeJson(usedFile, used);
+  return pick;
 }
 
 /** Make sure everyone who speaks in [stretches] has a voice sample. */
@@ -374,22 +363,31 @@ async function ensureVoices(b: Book, cast: Cast, stretches: Stretch[]) {
     const lines = stretches.filter((s) => s.speaker === name).map((s) => s.text.replace(/[“”"]/g, "").trim());
     const sample = lines.join(" ").slice(0, 600);
     if (!elevenRefused) {
-      try { await elevenLabsVoice(c, b, sample, out); log(`voice for ${c.name}: ElevenLabs`); continue; }
-      catch (e) { log(`voice for ${c.name}:`, e instanceof Error ? e.message : e); }
+      try { await elevenLabsVoice(c.voice, sample, out); log(`voice for ${c.name}: ElevenLabs`); continue; }
+      catch (e) {
+        log(`voice for ${c.name}:`, e instanceof Error ? e.message : e);
+        // ElevenLabs won't design this character (it refuses anyone under 18): a stock voice instead
+        if (e instanceof Blocked) {
+          try {
+            const stock = await stockVoice(b, c);
+            fs.copyFileSync(stock, out);
+            log(`voice for ${c.name}: stock (${path.basename(stock)})`);
+            continue;
+          } catch (e2) { log(`stock voice for ${c.name}:`, e2 instanceof Error ? e2.message : e2); }
+        }
+      }
     }
-    b.note = `Character voices made locally${elevenRefused ? ` (ElevenLabs: ${elevenRefused})` : ""}`;
-    const text = sample.length >= 60 ? sample.slice(0, 300) : "I have said what I came to say, and I shall not say it twice. Now, if you will excuse me, there is a great deal still to be done today.";
-    const r = onPod ? { ok: false, error: "no voice designer on the pod" } : await ask({ op: "design", voice: c.voice, text, out });
     // no sample: the narrator reads their lines (better than stopping the book)
-    if (!r.ok) { log(`voice for ${c.name}: none (${r.error}); the narrator reads them`); continue; }
-    log(`voice for ${c.name}: made locally`);
+    b.note = `Some characters have no voice of their own${elevenRefused ? ` (ElevenLabs: ${elevenRefused})` : ""}; the narrator reads their lines`;
+    log(`voice for ${c.name}: none; the narrator reads them`);
   }
 }
 
-/** How strongly a stretch is performed: the director's level (1 to 5) turns Chatterbox's dials. */
+/** How strongly a stretch is performed: the director's level (1 to 5) turns Chatterbox's dials.
+ *  Kept a little calm: higher settings sent statements up at the end, like questions (picked by ear). */
 const DIALS: Record<number, { exaggeration: number; cfg: number }> = {
-  1: { exaggeration: 0.55, cfg: 0.45 }, 2: { exaggeration: 0.6, cfg: 0.42 }, 3: { exaggeration: 0.65, cfg: 0.4 }, // level 1 is most narration: not flat
-  4: { exaggeration: 0.75, cfg: 0.35 }, 5: { exaggeration: 0.8, cfg: 0.3 }, // past 0.8 it crackles
+  1: { exaggeration: 0.5, cfg: 0.5 }, 2: { exaggeration: 0.5, cfg: 0.47 }, 3: { exaggeration: 0.55, cfg: 0.45 },
+  4: { exaggeration: 0.65, cfg: 0.4 }, 5: { exaggeration: 0.7, cfg: 0.35 }, // past 0.8 it crackles
 };
 const TEMPO = { slow: 0.92, normal: 1, fast: 1.08 } as const;
 const PAUSE = { none: 0, beat: 500, long: 1100 } as const;
@@ -437,23 +435,18 @@ async function voice(b: Book, list: number[], stop: () => boolean) {
     const items = group.flatMap((i) => dirs[i].map((s, n) => ({
       text: s.text, ref: refOf(s), ...DIALS[Math.min(5, Math.max(1, s.level ?? 1))], out: path.join(out, `${i}-${n}.wav`),
     })));
-    if (onPod) {
-      // the pod has its own copy of each voice sample; lines come back inside the reply
-      for (const ref of new Set(items.map((x) => x.ref))) {
-        const remote = `voices/${b.id.replace(/[^\w.-]/g, "_")}/${path.basename(ref)}`;
-        if (!uploaded.has(remote)) {
-          const u = await ask({ op: "put", path: remote, data: fs.readFileSync(ref).toString("base64") });
-          if (!u.ok) throw new Error(u.error);
-          uploaded.add(remote);
-        }
+    // the pod has its own copy of each voice sample; lines come back inside the reply
+    for (const ref of new Set(items.map((x) => x.ref))) {
+      const remote = `voices/${b.id.replace(/[^\w.-]/g, "_")}/${path.basename(ref)}`;
+      if (!uploaded.has(remote)) {
+        const u = await ask({ op: "put", path: remote, data: fs.readFileSync(ref).toString("base64") });
+        if (!u.ok) throw new Error(u.error);
+        uploaded.add(remote);
       }
-      const r = await ask({ op: "lines", inline: true, items: items.map((x, k) => ({ ...x, ref: `voices/${b.id.replace(/[^\w.-]/g, "_")}/${path.basename(x.ref)}`, out: `work/${k}.wav` })) });
-      if (!r.ok) throw new Error(r.error);
-      (r.audio as string[]).forEach((a, k) => fs.writeFileSync(items[k].out, Buffer.from(a, "base64")));
-    } else {
-      const r = await ask({ op: "lines", items });
-      if (!r.ok) throw new Error(r.error);
     }
+    const r = await ask({ op: "lines", items: items.map((x, k) => ({ ...x, ref: `voices/${b.id.replace(/[^\w.-]/g, "_")}/${path.basename(x.ref)}`, out: `work/${k}.wav` })) });
+    if (!r.ok) throw new Error(r.error);
+    (r.audio as string[]).forEach((a, k) => fs.writeFileSync(items[k].out, Buffer.from(a, "base64")));
     for (const i of group) {
       const parts = dirs[i].map((s, n) => ({ file: path.join(out, `${i}-${n}.wav`), tempo: TEMPO[s.pace ?? "normal"], pauseAfter: PAUSE[s.pause ?? "none"] }));
       // a pause the director asked for after a paragraph's last stretch goes before the next paragraph
@@ -521,9 +514,7 @@ async function work() {
         let chars = 0;
         const window: number[] = [];
         for (const i of pending) { window.push(i); chars += b.chunks[i].text.length; if (chars >= (firstRun ? 4000 : 50_000)) break; }
-        await stopWorker();
         await direct(b, window, stop);
-        await stopLlama();
         if (stop()) continue;
         await voice(b, window, stop);
         b.error = undefined;
@@ -531,8 +522,8 @@ async function work() {
       } catch (e) {
         log("work failed:", e);
         b.error = e instanceof Error ? e.message : String(e);
-        await stopWorker(true); await stopLlama(true);
-        if (onPod) { await releasePod(b); }
+        await stopWorker();
+        await releasePod(b);
         // keeps failing: stop, so a broken setup can't rent pod after pod
         const n = (failures.get(b.id) ?? 0) + 1;
         failures.set(b.id, n);
@@ -542,8 +533,8 @@ async function work() {
       }
     }
   } finally {
-    await stopWorker(true); await stopLlama(true);
-    if (onPod) await releasePod(lastPodBook);
+    await stopWorker();
+    await releasePod(lastPodBook);
     busy = false;
   }
 }
@@ -639,7 +630,7 @@ ${row("Desktop address", addr)}${row("Desktop code", cfg.token)}`);
 }).listen(cfg.port, "127.0.0.1", () => {
   log(`book-reader desktop on http://127.0.0.1:${cfg.port}`);
   log(`desktop code for the phone's Settings is in ${CONFIG} ("token")`);
-  log(`GPU work runs ${onPod ? "on RunPod" : "on this computer"}`);
+  log("GPU work runs on RunPod");
   // a pod left running by a server that stopped mid-book is deleted before anything new starts
-  void (onPod ? pod.cleanUpLeftover() : Promise.resolve()).then(() => work());
+  void pod.cleanUpLeftover().then(() => work());
 });
