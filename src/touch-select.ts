@@ -66,7 +66,7 @@ function visibleRect(r: Range): DOMRect | undefined {
   return new DOMRect(left, top, right - left, bottom - top);
 }
 
-const installed = new WeakSet<Document>();
+const installed = new WeakSet<Document | Element>();
 
 export function installTouchSelect(doc: Document, opts: {
   onSelect: (text: string, clear: () => void, rect?: DOMRect) => void;
@@ -77,17 +77,34 @@ export function installTouchSelect(doc: Document, opts: {
   draw: (rects: DOMRect[]) => void;
   /** Called the moment a hold becomes a selection (for a haptic tap). */
   onStart?: () => void;
+  /** Only this part of the page (which still scrolls normally); otherwise the whole page. */
+  root?: HTMLElement;
 }) {
-  if (installed.has(doc)) return; // one set of listeners per page
-  installed.add(doc);
+  const target: Document | HTMLElement = opts.root ?? doc;
+  if (installed.has(target)) return; // one set of listeners per page
+  installed.add(target);
   const win = doc.defaultView!;
-  const style = doc.createElement("style");
-  style.textContent = `
-    @media (pointer: coarse) {
-      html, body { -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; touch-action: none; }
+  if (opts.root) {
+    opts.root.classList.add("touch-select");
+    if (!doc.getElementById("touch-select-style")) {
+      const style = doc.createElement("style");
+      style.id = "touch-select-style";
+      style.textContent = `
+        @media (pointer: coarse) { .touch-select { -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; } }
+        html.measuring .touch-select { -webkit-user-select: text !important; user-select: text !important; }`;
+      (doc.head ?? doc.documentElement).appendChild(style);
     }
-    html.measuring, html.measuring body { -webkit-user-select: text !important; user-select: text !important; }`;
-  (doc.head ?? doc.documentElement).appendChild(style);
+  } else {
+    const style = doc.createElement("style");
+    style.textContent = `
+      @media (pointer: coarse) {
+        html, body { -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; touch-action: none; }
+      }
+      html.measuring, html.measuring body { -webkit-user-select: text !important; user-select: text !important; }`;
+    (doc.head ?? doc.documentElement).appendChild(style);
+  }
+  const on = <K extends keyof DocumentEventMap>(type: K, f: (e: DocumentEventMap[K]) => void, o?: AddEventListenerOptions) =>
+    target.addEventListener(type, f as EventListener, o);
 
   let timer = 0, x0 = 0, y0 = 0;
   let down = false, downAt = 0; // a finger is on the glass, since when
@@ -108,7 +125,7 @@ export function installTouchSelect(doc: Document, opts: {
 
   const isTouch = (e: PointerEvent) => e.pointerType === "touch" || e.pointerType === "pen";
 
-  doc.addEventListener("pointerdown", (e) => {
+  on("pointerdown", (e) => {
     if (!isTouch(e)) return;
     if (shown) { clear(); opts.onClear(); }
     x0 = e.clientX; y0 = e.clientY;
@@ -139,8 +156,8 @@ export function installTouchSelect(doc: Document, opts: {
     watchEdge();
     extendTo(x, y);
   }
-  doc.addEventListener("pointermove", (e) => { if (isTouch(e)) move(e.clientX, e.clientY, e); });
-  doc.addEventListener("touchmove", (e) => { const t = e.touches[0]; if (t) move(t.clientX, t.clientY, e); }, { passive: false });
+  on("pointermove", (e) => { if (isTouch(e)) move(e.clientX, e.clientY, e); });
+  on("touchmove", (e) => { const t = e.touches[0]; if (t) move(t.clientX, t.clientY, e); }, { passive: false });
 
   // Finger resting at the edge while selecting: turn the page and keep selecting.
   function watchEdge() {
@@ -191,14 +208,14 @@ export function installTouchSelect(doc: Document, opts: {
     shown = true;
     opts.onSelect(text, clear, visibleRect(range!));
   }
-  doc.addEventListener("pointerup", (e) => { if (isTouch(e)) end(); });
-  doc.addEventListener("touchend", (e) => { if (e.touches.length === 0) end(); }, { passive: true });
-  doc.addEventListener("touchcancel", end, { passive: true });
+  on("pointerup", (e) => { if (isTouch(e)) end(); });
+  on("touchend", (e) => { if (e.touches.length === 0) end(); }, { passive: true });
+  on("touchcancel", end, { passive: true });
   // pointercancel is ignored: iPhone sends it when its own long-press handling starts, while the finger is still down.
 
   // A long press must not also count as a tap (which would turn the page).
-  win.addEventListener("click", (e) => {
+  (opts.root ?? win).addEventListener("click", (e) => {
     if (Date.now() - justSelected < 600) { e.stopPropagation(); e.preventDefault(); }
   }, true);
-  doc.addEventListener("contextmenu", (e) => e.preventDefault());
+  on("contextmenu", (e) => { if (!opts.root || win.matchMedia("(pointer: coarse)").matches) e.preventDefault(); });
 }

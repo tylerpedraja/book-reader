@@ -997,7 +997,7 @@ test("tone marks cut a passage mid-sentence, through curly quotes, and drop mark
   expect(r.sentences).toEqual(["She opened the door slowly.", "“Who’s there?” she whispered, and then", "the lights went out all at once."]);
 });
 
-test("quick prompts: summarize the page and explain it simply", async ({ page }, info) => {
+test("quick prompts: summarize the page and explain it simply; quote part of an answer", async ({ page }, info) => {
   test.skip(info.project.name !== "iphone", "one screen size is enough");
   await page.goto("/#/settings");
   await page.locator("#key").fill("AIza-test-key-000000000000000000");
@@ -1019,4 +1019,30 @@ test("quick prompts: summarize the page and explain it simply", async ({ page },
   await expect(page.locator(".msg.assistant")).toHaveCount(2);
   expect(asked[1]).toContain("like I'm 12");
   expect(asked[1]).toContain("<current_page>");
+
+  // hold on a word of the answer: our own bar, not the iPhone's; quote it in a follow-up
+  const answer = page.locator(".msg.assistant .msg-text").last();
+  const at = await answer.evaluate((el) => {
+    const w = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+    let t = w.nextNode() as Text;
+    while (t && !t.data.includes("lighthouse")) t = w.nextNode() as Text;
+    const i = t.data.indexOf("lighthouse");
+    const r = document.createRange(); r.setStart(t, i); r.setEnd(t, i + 3); const b = r.getBoundingClientRect();
+    return { x: b.left + 2, y: b.top + b.height / 2 };
+  });
+  const fire = (type: string) => page.evaluate(([type, x, y]) => {
+    (document.elementFromPoint(x as number, y as number) ?? document.body).dispatchEvent(new PointerEvent(type as string, { pointerType: "touch", pointerId: 9, clientX: x as number, clientY: y as number, bubbles: true, cancelable: true }));
+  }, [type, at.x, at.y] as const);
+  await fire("pointerdown");
+  await page.waitForTimeout(800);
+  await fire("pointerup");
+  const bar = page.locator(".chat-sel-bar");
+  await expect(bar).toBeVisible();
+  await bar.getByRole("button", { name: /Ask about this/ }).click();
+  await expect(page.locator(".chat .quote-chip")).toContainText("lighthouse");
+  await page.locator("#chat-q").fill("Why?");
+  await page.locator("#chat-q").press("Enter");
+  await expect(page.locator(".msg.assistant")).toHaveCount(3);
+  expect(asked[2]).toContain("<quoted_from_your_earlier_answer>");
+  expect(asked[2]).toContain("lighthouse");
 });

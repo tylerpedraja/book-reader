@@ -36,7 +36,7 @@ html, body { margin: 0; height: 100%; }
 /* feel like an app, not a web page: no double-tap zoom, no rubber-band or pull-to-refresh */
 html { touch-action: manipulation; overscroll-behavior: none; }
 html:has(.reader), html:has(.reader) body { overflow: hidden; position: fixed; inset: 0; width: 100%; }
-.bar, .btn, .icon-btn, .pill, .tile, .chip-link, .sel-bar, .turn-edge, .ask-tab, .segmented, .chat-head, .find-group {
+.bar, .btn, .icon-btn, .pill, .tile, .chip-link, .sel-bar, .chat-sel-bar, .turn-edge, .ask-tab, .segmented, .chat-head, .find-group {
   -webkit-user-select: none; user-select: none; -webkit-touch-callout: none;
 }
 body {
@@ -209,12 +209,12 @@ a { color: var(--accent); }
 .chat.dragging { user-select: none; -webkit-user-select: none; }
 .sel-ai { padding: 0 14px; }
 
-.sel-bar {
+.sel-bar, .chat-sel-bar {
   position: absolute; left: 50%; transform: translateX(-50%); bottom: calc(var(--safe-bottom) + 150px); z-index: 20;
   max-width: calc(100vw - 16px); overflow-x: auto; scrollbar-width: none;
   display: flex; background: #1F1B16; border-radius: 12px; padding: 4px; box-shadow: 0 8px 24px var(--shadow);
 }
-:root[data-theme="dark"] .sel-bar { background: #3A3430; }
+:root[data-theme="dark"] .sel-bar, :root[data-theme="dark"] .chat-sel-bar { background: #3A3430; }
 .sel-btn { height: 44px; padding: 0 11px; flex-shrink: 0; border: none; background: none; color: #fff; display: inline-flex; align-items: center; gap: 6px; font-size: 15px; white-space: nowrap; }
 
 .popover {
@@ -222,7 +222,7 @@ a { color: var(--accent); }
   background: var(--surface); border: 1px solid var(--line); border-radius: 16px; box-shadow: 0 10px 30px var(--shadow); padding: 12px;
   display: flex; flex-direction: column; gap: 12px;
 }
-.popover[hidden], .sel-bar[hidden] { display: none; }
+.popover[hidden], .sel-bar[hidden], .chat-sel-bar[hidden] { display: none; }
 .pop-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .theme-dot { width: 52px; height: 44px; border-radius: 22px; font-family: var(--serif); border: 1px solid var(--line); }
 .theme-paper { background: #FBF8F3; color: #1F1B16; }

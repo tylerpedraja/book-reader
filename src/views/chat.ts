@@ -3,7 +3,9 @@ import DOMPurify from "dompurify";
 import { db, getSettings, saveSettings, type BookRec, type ChapterRec, type ChatRec } from "../db";
 import { ask, ensureSummaries, friendlyError, NoKeyError, prepare, currentChapter, type Position } from "../ai";
 import { formatUsd, modelLabel, totals } from "../cost";
-import { h, icon } from "../ui";
+import { h, icon, toast } from "../ui";
+import { installTouchSelect } from "../touch-select";
+import { haptic } from "../haptic";
 
 /** A chapter's own title, short enough for a button. */
 function shortTitle(t?: string) {
@@ -57,6 +59,7 @@ export async function createChat(opts: {
   const d = await db();
   const history: ChatRec[] = (await d.getAllFromIndex("chats", "byBook", book.id)).sort((a, b) => a.ts - b.ts);
   let quote: string | undefined;
+  let quoteFromAnswer = false; // the quote is part of an answer, not the book
   let busy = false;
   let isOpen = false;
 
@@ -81,8 +84,9 @@ export async function createChat(opts: {
     refreshSpoilerChip();
   });
 
-  function setQuote(q?: string) {
+  function setQuote(q?: string, fromAnswer = false) {
     quote = q?.trim() || undefined;
+    quoteFromAnswer = !!quote && fromAnswer;
     quoteBox.hidden = !quote;
     if (quote) {
       const short = quote.length > 140 ? quote.slice(0, 140) + "…" : quote;
@@ -131,7 +135,7 @@ export async function createChat(opts: {
     return rec;
   }
 
-  async function send(question: string, q?: string, mode?: { wholeChapter?: boolean; needSummaries?: boolean; page?: boolean }) {
+  async function send(question: string, q?: string, mode?: { wholeChapter?: boolean; needSummaries?: boolean; page?: boolean; fromAnswer?: boolean }) {
     if (busy || !question.trim()) return;
     const s = await getSettings();
     if (!s.geminiKey) {
@@ -149,7 +153,7 @@ export async function createChat(opts: {
         });
         status.textContent = "";
       }
-      const p = await prepare({ book, chapters, pos, question, quote: q, page: mode?.page ? opts.getPageText?.() : undefined, thinkHarder: harder.checked, wholeChapter: mode?.wholeChapter, history });
+      const p = await prepare({ book, chapters, pos, question, quote: q, quoteFromAnswer: mode?.fromAnswer, page: mode?.page ? opts.getPageText?.() : undefined, thinkHarder: harder.checked, wholeChapter: mode?.wholeChapter, history });
 
       const userRec = await addRec({ bookId: book.id, role: "user", text: question, quote: q, ts: Date.now() });
       list.querySelector(".chat-empty")?.remove();
@@ -206,7 +210,7 @@ export async function createChat(opts: {
     class: "chat-form",
     onsubmit: (e: Event) => {
       e.preventDefault();
-      send(input.value.trim(), quote);
+      send(input.value.trim(), quote, { fromAnswer: quoteFromAnswer });
     },
   },
     quoteBox,
@@ -314,6 +318,56 @@ export async function createChat(opts: {
     if ((e.target as Element).closest("textarea,input,button:not(.chat-handle),a,.chat-list")) return;
     drag(e, true);
   });
+
+  // Hold on an answer to select some of it, like in the book: a bar to quote it in a follow-up, or copy it.
+  const selLayer = h("div", { class: "sel-layer" });
+  const selBar = h("div", { class: "chat-sel-bar", role: "toolbar", "aria-label": "Selection", hidden: true });
+  el.append(selLayer, selBar);
+  let clearSel: (() => void) | null = null;
+  const hideSel = () => { const c = clearSel; clearSel = null; selBar.hidden = true; c?.(); };
+  function showSel(text: string, clear: () => void, rect?: DOMRect) {
+    clearSel = clear;
+    const btn = (label: string | (string | Node)[], onclick: () => void, cls = "sel-btn", name?: string) =>
+      h("button", { type: "button", class: cls, onclick, ...(name ? { "aria-label": name } : {}) }, ...(Array.isArray(label) ? label : [label]));
+    selBar.replaceChildren(
+      btn([icon("ai", 20), "Ask about this"], () => { hideSel(); setQuote(text, true); input.focus(); }, "sel-btn strong sel-ai"),
+      btn("Explain", () => { hideSel(); send("Explain this part of your answer in plain words.", text, { fromAnswer: true }); }),
+      btn("Copy", async () => { await navigator.clipboard?.writeText(text).catch(() => {}); hideSel(); toast("Copied"); }),
+    );
+    selBar.hidden = false;
+    const box = el.getBoundingClientRect(), lr = list.getBoundingClientRect();
+    const barH = selBar.offsetHeight || 52, barW = selBar.offsetWidth || 300;
+    let top = lr.top + 8;
+    if (rect) top = rect.top - barH - 10 >= lr.top ? rect.top - barH - 10 : Math.min(rect.bottom + 10, lr.bottom - barH);
+    const half = barW / 2 + 8;
+    const cx = Math.min(Math.max(rect ? rect.left + rect.width / 2 : box.left + box.width / 2, box.left + half), box.right - half);
+    Object.assign(selBar.style, { top: `${top - box.top}px`, bottom: "auto", left: `${cx - box.left}px` });
+  }
+  installTouchSelect(document, {
+    root: list,
+    draw: (rects) => {
+      const box = el.getBoundingClientRect();
+      selLayer.replaceChildren(...rects.map((r) => {
+        const d = document.createElement("div");
+        d.style.cssText = `left:${r.left - box.left}px;top:${r.top - box.top}px;width:${r.width}px;height:${r.height}px`;
+        return d;
+      }));
+    },
+    onSelect: (text, clear, rect) => showSel(text, clear, rect),
+    onClear: () => { clearSel = null; selBar.hidden = true; },
+    onStart: haptic,
+  });
+  // Mouse and trackpad: the browser's own selection gets the same bar.
+  list.addEventListener("mouseup", () => setTimeout(() => {
+    const s = window.getSelection();
+    const text = s?.toString().trim() ?? "";
+    if (!s || s.rangeCount === 0 || text.length < 2 || !list.contains(s.anchorNode)) return;
+    showSel(text, () => s.removeAllRanges(), s.getRangeAt(0).getBoundingClientRect());
+  }));
+  list.addEventListener("scroll", () => { if (clearSel) hideSel(); }, { passive: true });
+  document.addEventListener("pointerdown", (e) => {
+    if (clearSel && !selBar.contains(e.target as Node) && !list.contains(e.target as Node)) hideSel();
+  }, true);
 
   const api: ChatPanel = {
     el,

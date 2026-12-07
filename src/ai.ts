@@ -186,6 +186,8 @@ export interface AskOpts {
   quote?: string;
   /** The words on the reader's screen, for questions about "this page". */
   page?: string;
+  /** The quote is from one of the assistant's own answers, not the book. */
+  quoteFromAnswer?: boolean;
   thinkHarder: boolean;
   wholeChapter?: boolean;
   history: ChatRec[];
@@ -201,7 +203,7 @@ export async function prepare(o: AskOpts) {
     summaries,
     pos: o.pos,
     spoilerSafe: s.spoilerSafe,
-    query: `${o.question} ${o.quote ?? o.page ?? ""}`,
+    query: `${o.question} ${(o.quoteFromAnswer ? "" : o.quote) ?? o.page ?? ""}`,
     wholeChapter: o.wholeChapter,
   });
   const prior: Turn[] = o.history
@@ -213,7 +215,8 @@ export async function prepare(o: AskOpts) {
   const latest = [
     context,
     o.page ? `<current_page>\n${o.page}\n</current_page>` : "",
-    o.quote ? `<highlighted_passage>\n${o.quote}\n</highlighted_passage>` : "",
+    o.quote && o.quoteFromAnswer ? `<quoted_from_your_earlier_answer>\n${o.quote}\n</quoted_from_your_earlier_answer>` : "",
+    o.quote && !o.quoteFromAnswer ? `<highlighted_passage>\n${o.quote}\n</highlighted_passage>` : "",
     `Question: ${o.question}`,
   ].filter(Boolean).join("\n\n");
   const turns: Turn[] = [...prior, { role: "user", text: latest }];
