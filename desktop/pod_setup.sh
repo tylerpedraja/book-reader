@@ -4,6 +4,7 @@
 # nothing has touched /workspace/br/alive for IDLE_MIN minutes, or after MAX_HOURS in all. No keys
 # of the user's come here: the pod deletes itself with the key RunPod gives every pod.
 set -e
+trap 'echo "SETUP-FAILED at line $LINENO"' ERR  # the line only: commands here can hold the pod's own key
 IDLE_MIN=${1:-20}; MAX_HOURS=${2:-12}
 W=/workspace/br; mkdir -p $W/voices $W/work $W/models; cd $W
 touch $W/alive

@@ -78,7 +78,11 @@ export class PodRunner {
       try { tail = await this.ssh("tail -c 3000 /workspace/br/setup.log", undefined, 2); misses = 0; }
       catch (e) { if (++misses >= 12) throw new Error(`pod setup: lost the pod (${e instanceof Error ? e.message.slice(-300) : e})`); continue; }
       if (tail.includes("POD-READY")) break;
-      if (/SETUP-EXIT \d+/.test(tail)) throw new Error(`pod setup failed:\n${tail.slice(-1500)}`);
+      if (/SETUP-EXIT \d+/.test(tail)) {
+        // the step logs say why (the setup log alone often just says which line)
+        const logs = await this.ssh("cd /workspace/br && for f in model.log llama.log apt.log pip.log build.log voice-models.log; do [ -s $f ] && { echo \"--- $f\"; tail -n 8 $f; }; done; df -h /workspace | tail -1", undefined, 2).catch(() => "");
+        throw new Error(`pod setup failed:\n${tail.slice(-1500)}\n${logs.slice(-2500)}`);
+      }
       if (Date.now() - t0 > 50 * 60e3) throw new Error(`pod setup took over 50 min:\n${tail.slice(-1500)}`);
     }
     this.log(`pod: set up in ${Math.round((Date.now() - t0) / 1000)} s`);
