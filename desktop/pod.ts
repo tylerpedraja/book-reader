@@ -40,9 +40,10 @@ export class PodRunner {
   private stateFile: string;
   private log: (...a: unknown[]) => void;
   constructor(cfg: PodConfig, stateFile: string, log: (...a: unknown[]) => void) { this.cfg = cfg; this.stateFile = stateFile; this.log = log; }
+  private get knownHosts() { return path.join(path.dirname(this.stateFile), "pod_known_hosts"); }
 
   private sshArgs(p: Pod) {
-    return ["-i", this.cfg.sshKey, "-p", String(p.port), "-o", "StrictHostKeyChecking=no", "-o", `UserKnownHostsFile=${process.platform === "win32" ? "NUL" : "/dev/null"}`,
+    return ["-i", this.cfg.sshKey, "-p", String(p.port), "-o", "StrictHostKeyChecking=no", "-o", `UserKnownHostsFile=${this.knownHosts}`,
       "-o", "LogLevel=ERROR", "-o", "ServerAliveInterval=30", "-o", "ServerAliveCountMax=6", `root@${p.ip}`];
   }
   ssh(cmd: string, input?: string, timeoutMin = 15) { return run("ssh", [...this.sshArgs(this.pod!), cmd], input, timeoutMin); }
@@ -108,6 +109,7 @@ export class PodRunner {
         const started = Date.now();
         // remembered at once, so a server stopped while waiting still deletes it next start
         fs.writeFileSync(this.stateFile, JSON.stringify({ id, ip: "", port: 0, gpu, pricePerHr: price, started }));
+        fs.rmSync(this.knownHosts, { force: true }); // a new pod: forget the last one's host key (addresses get reused)
         // runpodctl's own --wait misses ports that 'pod get' already shows: wait here until ssh itself answers
         while (Date.now() - started < 20 * 60e3) {
           await new Promise((ok) => setTimeout(ok, 15_000));
