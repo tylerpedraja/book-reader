@@ -45,7 +45,7 @@ from chatterbox.tts import ChatterboxTTS
 ChatterboxTTS.from_pretrained(device='cpu')" > $W/voice-models.log 2>&1 &
   wait $APT || true
   [ -d llama.cpp ] || git clone -q --depth 1 https://github.com/ggml-org/llama.cpp
-  cmake -S llama.cpp -B llama.cpp/build -DGGML_CUDA=ON -DLLAMA_CURL=OFF -DCMAKE_CUDA_ARCHITECTURES=native > $W/build.log 2>&1
+  cmake -S llama.cpp -B llama.cpp/build -DGGML_CUDA=ON -DGGML_NATIVE=OFF -DLLAMA_CURL=OFF -DCMAKE_CUDA_ARCHITECTURES=native > $W/build.log 2>&1
   cmake --build llama.cpp/build -j --target llama-server >> $W/build.log 2>&1
   wait
   [ -s $W/models/Qwen3-14B-Q4_K_M.gguf ] && [ -x $LLAMA ] && ! grep -q Error $W/voice-models.log || { tail -5 $W/build.log $W/voice-models.log $W/model.log; exit 1; }

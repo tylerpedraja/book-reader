@@ -317,16 +317,19 @@ async function designVoices(voice: string, dir: string): Promise<string[]> {
   type Reply = { previews?: { audio_base_64: string }[]; detail?: { message?: string; status?: string; code?: string } | string };
   let r: Response | undefined, j: Reply = {};
   // "too many requests": wait and ask again (ElevenLabs allows only a few designs at once)
-  for (let attempt = 0; attempt < 6; attempt++) {
+  // (kept under a minute in all: the phone's picker waits on this)
+  for (let attempt = 0; attempt < 4; attempt++) {
     r = await fetch("https://api.elevenlabs.io/v1/text-to-voice/design", {
       method: "POST", headers: { "xi-api-key": key, "content-type": "application/json" },
       body: JSON.stringify({ voice_description: desc, text: SAMPLE_TEXT, model_id: "eleven_multilingual_ttv_v2" }),
     });
     j = (await r.json().catch(() => ({}))) as Reply;
-    if (r.status !== 429) break;
-    log(`ElevenLabs: too many requests, trying again in ${5 * 2 ** attempt} s`);
+    if (r.status !== 429 || attempt === 3) break;
+    const d = typeof j.detail === "object" ? j.detail : undefined;
+    log(`ElevenLabs: too many requests (${d?.status ?? ""}: ${d?.message ?? j.detail ?? ""}), trying again in ${5 * 2 ** attempt} s`);
     await sleep(5000 * 2 ** attempt);
   }
+  if (r!.status === 429) throw new Error("ElevenLabs is busy (too many requests); try again in a minute");
   if (!r!.ok || !j.previews?.length) {
     const d = typeof j.detail === "object" ? j.detail : undefined;
     const why = typeof j.detail === "string" ? j.detail : d?.message ?? `HTTP ${r!.status}`;
