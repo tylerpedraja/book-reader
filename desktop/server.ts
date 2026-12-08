@@ -340,12 +340,14 @@ const RECORDING = "Recorded close to a good studio microphone for an audiobook: 
 // compared side by side and nothing from the book is given away
 const SAMPLE_TEXT = "Well, I suppose we shall have to see what happens. I can't say I mind very much either way, though I would rather know sooner than later. Is anyone else coming with us this afternoon, or is it only the two of us after all?";
 class Blocked extends Error {}
+let elevenBusyUntil = 0; // after "too many requests", ElevenLabs is left alone for a while (the book carries on)
 /** ElevenLabs Voice Design: three takes on a description, saved as [dir]/<n>.mp3 after any already there.
  *  Returns the files (relative to HOME). Throws Blocked if it won't design this person (e.g. a child). */
 async function designVoices(voice: string, dir: string): Promise<string[]> {
   const key = elevenLabsKey();
   if (!key) throw new Error("no ElevenLabs key");
   if (elevenRefused) throw new Error(`ElevenLabs: ${elevenRefused}`);
+  if (Date.now() < elevenBusyUntil) throw new Error("ElevenLabs is busy (too many requests); try again in a few minutes");
   // Naming the book gets the prompt blocked ("doesn't follow our safety guidelines"), so the description goes alone
   // ...and every voice asks for the same recording, so the cast sounds like one studio
   const desc = `${voice.replace(/\.?\s*$/, "")}. ${RECORDING}`.slice(0, 1000);
@@ -364,7 +366,7 @@ async function designVoices(voice: string, dir: string): Promise<string[]> {
     log(`ElevenLabs: too many requests (${d?.status ?? ""}: ${d?.message ?? j.detail ?? ""}), trying again in ${5 * 2 ** attempt} s`);
     await sleep(5000 * 2 ** attempt);
   }
-  if (r!.status === 429) throw new Error("ElevenLabs is busy (too many requests); try again in a minute");
+  if (r!.status === 429) { elevenBusyUntil = Date.now() + 10 * 60e3; throw new Error("ElevenLabs is busy (too many requests); try again in a few minutes"); }
   if (!r!.ok || !j.previews?.length) {
     const d = typeof j.detail === "object" ? j.detail : undefined;
     const why = typeof j.detail === "string" ? j.detail : d?.message ?? `HTTP ${r!.status}`;
@@ -465,6 +467,11 @@ async function ensureVoices(b: Book, cast: Cast, stretches: Stretch[]) {
       const n = Math.max(0, all[c.name].files.findIndex((f) => !taken.has(f)));
       await pickVoice(b, c.name, n);
       log(`voice for ${c.name}: ${all[c.name].files[n]}`);
+      // lines of theirs already made while they had no voice (the narrator read them): made again
+      const dirs = readJson<Record<number, Stretch[]>>(directionsFile(b), {});
+      let redo = 0;
+      for (const [i, st] of Object.entries(dirs)) if (st.some((x) => x.speaker === c.name) && isDone(b, Number(i))) { fs.rmSync(clipFile(b, Number(i)), { force: true }); redo++; }
+      if (redo) log(`${b.title}: ${redo} paragraphs with ${c.name} to make again in their voice`);
       continue;
     } catch (e) { log(`voice for ${c.name}:`, e instanceof Error ? e.message : e); }
     // no sample: the narrator reads their lines (better than stopping the book)
