@@ -96,7 +96,7 @@ export async function attribute(chat: Chat, opts: { title: string; paras: string
  * A paragraph cut into narration and quotes: narration is the narrator's, each quote its speaker's,
  * with the mood, level and pace the director gave the stretch it falls in.
  */
-export function speakerStretches(text: string, p: number, directed: Stretch[], speakers: Map<string, string>, fallback: (q: Quote, d: Stretch) => string): Stretch[] {
+export function speakerStretches(text: string, p: number, directed: Stretch[], speakers: Map<string, string>, fallback: (q: Quote, d: Stretch) => string, spans: Quote[] = quotesIn(text, p)): Stretch[] {
   // where each directed stretch starts in the paragraph
   const starts: number[] = [];
   let from = 0;
@@ -104,7 +104,11 @@ export function speakerStretches(text: string, p: number, directed: Stretch[], s
   const cover = (pos: number) => { let k = 0; while (k + 1 < starts.length && starts[k + 1] <= pos) k++; return directed[k]; };
   const pieces: { start: number; end: number; q?: Quote }[] = [];
   let at = 0;
-  for (const q of quotesIn(text, p)) { if (q.start > at) pieces.push({ start: at, end: q.start }); pieces.push({ start: q.start, end: q.end, q }); at = q.end; }
+  for (const q of [...spans].sort((x, y) => x.start - y.start)) {
+    if (q.start < at) continue; // overlaps the one before
+    if (q.start > at) pieces.push({ start: at, end: q.start });
+    pieces.push({ start: q.start, end: q.end, q }); at = q.end;
+  }
   if (at < text.length) pieces.push({ start: at, end: text.length });
   const out: Stretch[] = [], outAt: number[] = [];
   for (const pc of pieces) {
@@ -112,7 +116,7 @@ export function speakerStretches(text: string, p: number, directed: Stretch[], s
     if (!/\w/.test(t)) continue;
     const d = cover(pc.start) ?? { text, speaker: "narrator", mood: "calm, even narration", style: "calm, even narration", level: 1 };
     out.push(pc.q
-      ? { ...d, text: t, speaker: speakers.get(`${p}:${pc.q.start}`) ?? fallback(pc.q, d), pause: "none" }
+      ? { ...d, text: t, speaker: speakers.get(`${p}:${pc.q.start}`) ?? fallback(pc.q, d), pause: "none", said: true }
       : { ...d, text: t, speaker: "narrator", level: 1, pace: "normal", pause: "none", sound: undefined });
     outAt.push(pc.start);
   }
@@ -126,16 +130,119 @@ export function speakerStretches(text: string, p: number, directed: Stretch[], s
   return out;
 }
 
-/** Earlier decisions, from paragraphs already directed this way (each quote its own stretch). */
+/** Earlier decisions, from paragraphs already directed this way (each spoken line its own stretch). */
 export function knownSpeakers(paras: string[], dirs: Record<number, Stretch[]>, from: number, to: number) {
   const known = new Map<string, string>();
   for (let p = Math.max(0, from); p < to; p++) {
-    const st = dirs[p];
-    if (!st) continue;
-    const qs = quotesIn(paras[p], p);
-    const spoken = st.filter((s) => /^[“"‘]/.test(s.text) && s.speaker !== "narrator");
-    if (spoken.length !== qs.length) continue; // directed some other way: no use as context
-    qs.forEach((q, n) => known.set(`${p}:${q.start}`, spoken[n].speaker));
+    let at = 0;
+    for (const s of dirs[p] ?? []) {
+      const i = paras[p].indexOf(s.text, at);
+      if (i < 0) continue;
+      at = i + s.text.length;
+      if (s.said) known.set(`${p}:${i}`, s.speaker);
+    }
   }
   return known;
+}
+
+/** Books that write speech without quote marks ("Maybe I should sleep in here, Daddo says."): hardly
+ *  any paragraph has a quoted line. Then a model has to find the spoken words as well as the speaker. */
+export function writesSpeechUnquoted(paras: string[]) {
+  const quoted = paras.reduce((n, t) => n + (quotesIn(t).length ? 1 : 0), 0);
+  return paras.length > 50 && quoted / paras.length < 0.03;
+}
+
+const FIND_SYSTEM = `You find the dialogue in a novel that writes speech WITHOUT quote marks, e.g. "Maybe I should sleep in here tonight, Daddo says. Yeah, why not."
+Go through EVERY numbered paragraph ([P12] …) and decide whether someone says words out loud in it. For each paragraph give:
+- "why": under 12 words.
+- "spoken": true only if it contains words actually said aloud to someone. Narration is not speech, and neither are the narrator's thoughts, wonderings and questions to themself ("Is he upset?", "Where's Mommy?"), reported speech ("He said he would go"), signs, letters, chapter numbers or headings.
+- "speaker": who says it: a cast name exactly as listed, or for someone new their usual name in the book (a name, not "his wife"); "narrator" if the one telling the story ("I") says it aloud; "" if not spoken. Work it out from tags, who is answered or addressed, and the back-and-forth. A line can be a paragraph on its own, introduced at the end of the one before ("...and Kelvin said,").
+- "not_said": when spoken, every piece of the paragraph that is NOT the spoken words, copied exactly: the speech tags ("Daddo says", "he says with his back to me still") and any narration around them. Everything else in the paragraph counts as said. [] when the whole paragraph is said, or when not spoken.
+Example: [P5] You know, Daddo says, a lot of people have stories like yours. → {"p":5,"why":"Daddo talks to Bela","spoken":true,"speaker":"Daddo","not_said":["Daddo says,"]}
+<before> and <after> are context only.
+Reply with JSON only: {"paragraphs":[{"p":12,"why":"…","spoken":false,"speaker":"","not_said":[]}]}, one per numbered paragraph, in order.`;
+const FIND_SCHEMA = { type: "object", required: ["paragraphs"], properties: { paragraphs: { type: "array", items: {
+  type: "object", required: ["p", "why", "spoken", "speaker", "not_said"], properties: {
+    p: { type: "integer" }, why: { type: "string" }, spoken: { type: "boolean" }, speaker: { type: "string" }, not_said: { type: "array", items: { type: "string" } } } } } } };
+
+/** Where [words] sit in [text] from [from], as [start, end), ignoring case and curly quotes. */
+const flat = (s: string) => s.toLowerCase().replace(/[‘’]/g, "'").replace(/[“”]/g, '"').replace(/[–—]/g, "-").replace(/…/g, "."); // same length
+function locate(text: string, words: string, from: number): [number, number] | undefined {
+  const w = words.replace(/^\s*\[P\d+\]\s*/, "").trim(); // sometimes copied with the paragraph's number
+  if (!/\w/.test(w)) return undefined;
+  const i = flat(text).indexOf(flat(w), from);
+  return i >= 0 ? [i, i + w.length] : undefined;
+}
+
+/** The spoken parts of a paragraph: all of it but the pieces that aren't said (tags, narration). */
+const SAY = "says|said|asks|asked|yells|yelled|shouts|shouted|whispers|whispered|calls|called|answers|answered|replies|replied|tells|told|goes|went|cries|cried|mutters|muttered|screams|screamed|laughs|laughed|adds|added";
+const escapeRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+/** Speech tags the model left in ("…, Daddo says with his back to me still. …"): a name or pronoun and a
+ *  saying word, after a break in the sentence, up to the next punctuation. */
+function tagsIn(text: string, names: string[]) {
+  const who = [...names.map(escapeRe), "he", "she", "I", "they", "we", "you"].join("|");
+  const re = new RegExp(`(?<=^|[,.?!…—-]\\s)(?:${who})\\s+(?:${SAY})\\b[^.,?!…]{0,50}[.,?!…]`, "gi");
+  return [...text.matchAll(re)].map((m) => [m.index!, m.index! + m[0].length] as [number, number]);
+}
+
+function spokenParts(text: string, p: number, notSaid: string[], names: string[], log?: (...a: unknown[]) => void): Quote[] {
+  const cuts: [number, number][] = tagsIn(text, names);
+  let from = 0;
+  for (const piece of notSaid) {
+    if (!/\w/.test(piece.replace(/^\s*\[P\d+\]\s*/, ""))) continue;
+    // as copied, else without the punctuation at its ends ("Daddo says," for "Daddo says.")
+    const bare = piece.replace(/^[\s,.;:!?]+|[\s,.;:!?]+$/g, "");
+    const hit = locate(text, piece, from) ?? locate(text, piece, 0) ?? locate(text, bare, from) ?? locate(text, bare, 0);
+    if (!hit) { if (!new RegExp(`\\b(${SAY})\\b`, "i").test(piece)) log?.(`speech finder: not in P${p}: ${piece.slice(0, 50)}`); continue; }
+    cuts.push(hit);
+    from = hit[1];
+  }
+  cuts.sort((x, y) => x[0] - y[0]);
+  const out: Quote[] = [];
+  let at = 0;
+  const keep = (a: number, b: number) => {
+    // trimmed of space and of the commas a cut tag leaves at the front
+    while (a < b && /[\s,;:.!?…]/.test(text[a])) a++;
+    while (b > a && /\s/.test(text[b - 1])) b--;
+    if (/\w/.test(text.slice(a, b))) out.push({ p, start: a, end: b, text: text.slice(a, b) });
+  };
+  for (const [a, b] of cuts) { if (a > at) keep(at, a); at = Math.max(at, b); }
+  keep(at, text.length);
+  return out;
+}
+
+/**
+ * Spoken words and who says them, in paragraphs [from, to) of a book without quote marks.
+ * Returns the spans per paragraph (as quotes) and key `${p}:${start}` → speaker.
+ */
+export async function findSpeech(chat: Chat, opts: { title: string; paras: string[]; from: number; to: number; cast: Character[]; log?: (...a: unknown[]) => void }) {
+  const { paras } = opts;
+  const spans = new Map<number, Quote[]>();
+  const said = new Map<string, string>();
+  const castText = opts.cast.length ? opts.cast.map((c) => `- ${c.name}`).join("\n") : "(nobody yet)";
+  for (let a = opts.from; a < opts.to;) {
+    let b = a, chars = 0;
+    while (b < opts.to && b - a < 10 && (b === a || chars + paras[b].length <= 1200)) chars += paras[b++].length;
+    const before = paras.slice(back(paras, a, 2500), a).join("\n\n");
+    const after = paras.slice(b, ahead(paras, b, 700)).join("\n\n");
+    const numbered = paras.slice(a, b).map((t, k) => `[P${a + k}] ${t}`).join("\n\n");
+    const user = `Book: ${opts.title}\n\n<cast>\n${castText}\n</cast>\n\n${before ? `<before>\n${before}\n</before>\n\n` : ""}<text>\n${numbered}\n</text>${after ? `\n\n<after>\n${after}\n</after>` : ""}\n\nGo through P${a} to P${b - 1}.`;
+    let found: { p: number; spoken: boolean; speaker: string; not_said: string[] }[] = [];
+    try { found = (JSON.parse(await chat(FIND_SYSTEM, user, 300 + 60 * (b - a), FIND_SCHEMA)) as { paragraphs: typeof found }).paragraphs ?? []; }
+    catch (e) { opts.log?.("speech finder: reply unreadable", e instanceof Error ? e.message : e); }
+    // one answer per paragraph, in order: go by the order (the numbers it gives can slip by one)
+    if (found.length === b - a) found.forEach((f, k) => (f.p = a + k));
+    for (const f of found) {
+      if (!f.spoken || !(f.p >= a && f.p < b) || spans.has(f.p)) continue;
+      // "…and Kelvin said," leads into the next paragraph's line: itself narration
+      if (new RegExp(`\\b(${SAY})\\s*[,:]$`, "i").test(paras[f.p].trim())) continue;
+      const parts = spokenParts(paras[f.p], f.p, Array.isArray(f.not_said) ? f.not_said.filter((x) => typeof x === "string") : [], opts.cast.map((c) => c.name), opts.log);
+      const s = (f.speaker ?? "").trim();
+      const name = /^narrat/i.test(s) || !looksLikeName(s) ? "narrator" : s.slice(0, 60);
+      spans.set(f.p, parts);
+      for (const q of parts) said.set(`${f.p}:${q.start}`, name);
+    }
+    a = b;
+  }
+  return { spans, said };
 }

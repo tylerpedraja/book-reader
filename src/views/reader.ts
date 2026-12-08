@@ -10,6 +10,7 @@ import { getChapters } from "../epub";
 import { ensureSummaries, type Position } from "../ai";
 import { createChat } from "./chat";
 import { createSearchPanel } from "./search-panel";
+import { openCast } from "./cast";
 import { flash, locate, openPeek } from "./peek";
 import { takePendingJump, setPendingJump, type Hit } from "../search";
 import { sanitizeBookDoc } from "../sanitize";
@@ -724,8 +725,10 @@ export async function readerView(root: HTMLElement, bookId: string) {
   function desktopRow() {
     const note = h("div", { class: "muted small" }, bookRec.desktopAudio ? "Checking the desktop…" : "Off: read aloud with Google’s voice");
     if (bookRec.desktopAudio) bookProgress(bookId).then((p) => desktopNote(p, note), (e: Error) => (note.textContent = e.message));
+    // the voices of its characters, to hear and change
+    const voices = h("button", { class: "btn small", style: "margin-top:6px", hidden: !bookRec.desktopAudio, onclick: () => { closePopover(); openCast(root, bookId); } }, "Voices");
     return h("div", { class: "pop-row" },
-      h("div", {}, h("div", {}, "Desktop audiobook"), note),
+      h("div", {}, h("div", {}, "Desktop audiobook"), note, voices),
       h("button", {
         class: "switch", role: "switch", "aria-label": "Make this book’s audiobook on the desktop and read aloud with it",
         "aria-checked": String(!!bookRec.desktopAudio),
@@ -734,6 +737,7 @@ export async function readerView(root: HTMLElement, bookId: string) {
           const on = !bookRec.desktopAudio;
           sw.setAttribute("aria-checked", String(on));
           note.textContent = on ? "Sending the book to the desktop…" : "Off: read aloud with Google’s voice";
+          voices.hidden = !on;
           try { desktopNote(await listen.useDesktop(on), note); if (!on) note.textContent = "Off: read aloud with Google’s voice"; }
           catch (err) { sw.setAttribute("aria-checked", String(!on)); note.textContent = (err as Error).message; }
         },

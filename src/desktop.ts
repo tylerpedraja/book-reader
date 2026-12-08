@@ -55,3 +55,19 @@ export async function desktopClip(id: string, index: number): Promise<{ bytes: A
   if (r.status === 202) return undefined;
   return { bytes: await r.arrayBuffer(), type: r.headers.get("content-type") ?? "audio/mp4" };
 }
+
+/* ---------- the cast picker: each character's choices of voice ---------- */
+export interface CastPerson { name: string; lines: number; choices: number; picked: number }
+const castPath = (id: string, name?: string) => `/books/${encodeURIComponent(id)}/cast${name !== undefined ? `/${encodeURIComponent(name)}` : ""}`;
+export const castList = async (id: string) => ((await (await call(castPath(id))).json()) as { people: CastPerson[] }).people;
+/** One choice's sample, to play. */
+export async function voiceChoice(id: string, name: string, n: number) {
+  const r = await call(`${castPath(id, name)}/${n}`);
+  return new Blob([await r.arrayBuffer()], { type: r.headers.get("content-type") ?? "audio/mpeg" });
+}
+/** Three more choices (or stock voices, for a character ElevenLabs won't design). */
+export const moreVoices = async (id: string, name: string) =>
+  (await (await call(`${castPath(id, name)}/more`, { method: "POST" })).json()) as { person: CastPerson; note?: string };
+/** Make choice [n] theirs: their lines are made again in it. */
+export const pickVoice = async (id: string, name: string, n: number) =>
+  (await (await call(`${castPath(id, name)}/pick/${n}`, { method: "POST" })).json()) as { person: CastPerson; redo: number };

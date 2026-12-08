@@ -88,7 +88,7 @@ const norm = (s: string) => s.toLowerCase().replace(/[“”"‘’'`]/g, "'").r
 /** Cut a passage at each mark's opening words (found in order; marks that can't be found are dropped). */
 /** One stretch of a passage and how it's read: who speaks it (a cast name, or "narrator"), the mood,
  *  and the whole direction as the cloud voice is told it. */
-export interface Stretch { text: string; speaker: string; mood: string; style: string; level?: number; pace?: Pace; pause?: Pause; sound?: string }
+export interface Stretch { text: string; speaker: string; mood: string; style: string; level?: number; pace?: Pace; pause?: Pause; sound?: string; said?: boolean /* words spoken aloud (the desktop marks these) */ }
 
 const moodOf = (m: ToneMark) => (m.level <= 1 ? m.style : `${m.style}, ${STRENGTH[m.level]}`);
 const speakerOf = (m: ToneMark, cast: Character[]) =>

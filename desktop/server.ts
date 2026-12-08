@@ -14,7 +14,7 @@ import os from "node:os";
 import crypto from "node:crypto";
 import { spawn, execFileSync, type ChildProcess } from "node:child_process";
 import { PodRunner } from "./pod.ts";
-import { attribute, knownSpeakers, speakerStretches } from "./speakers.ts";
+import { attribute, findSpeech, knownSpeakers, speakerStretches, writesSpeechUnquoted, type Quote } from "./speakers.ts";
 import { DIRECTOR, directionRequest, parseDirections, cutIntoStretches, findCharacter, type Character, type Stretch } from "../src/direction.ts";
 
 /* ---------- settings ---------- */
@@ -76,7 +76,8 @@ interface Book {
 }
 // stamp on everything made, so a later change of model or method never mixes into a book
 // (v4: a speaker pass decides who says each quote; text tidied and dials calmed so statements end like statements)
-const RENDER_STAMP = "chatterbox|director-v4|speakers|calm-endings";
+// (v5: speech found without quote marks in books that write it that way; the hub sets the pause between turns)
+const RENDER_STAMP = "chatterbox|director-v5|speech|turn-pauses";
 
 const dirOf = (id: string) => path.join(BOOKS, id.replace(/[^\w.-]/g, "_"));
 const readJson = <T>(f: string, fallback: T): T => { try { return JSON.parse(fs.readFileSync(f, "utf8")) as T; } catch { return fallback; } };
@@ -174,6 +175,7 @@ function who(cast: Cast, name: string) {
   return findCharacter(cast.people, real);
 }
 
+const unquoted = new Map<string, boolean>(); // per book: speech written without quote marks
 /** Direct paragraphs [from the list] that aren't directed yet; returns when all of them are. */
 async function direct(b: Book, list: number[], stop: () => boolean) {
   const dirs = readJson<Record<number, Stretch[]>>(directionsFile(b), {});
@@ -198,13 +200,21 @@ async function direct(b: Book, list: number[], stop: () => boolean) {
       ({ marks, newCast } = parseDirections(await chat(DESKTOP_DIRECTOR, text, Math.round(req.maxTokens * 1.4) + 200, MARKS_SCHEMA), passages));
     } catch (e) { log("director failed, reading plainly:", e); marks = passages.map(() => []); newCast = []; }
     for (const c of newCast) if (!who(cast, c.name)) cast.people.push(c);
-    // who says each line: asked quote by quote, with the conversation around it (the director often gets this wrong)
+    // who says each line: asked quote by quote, with the conversation around it (the director often gets this wrong).
+    // A book without quote marks has its spoken words found first, with who says them.
     const paras = b.chunks.map((c) => c.text);
     let said = new Map<string, string>();
-    try {
-      said = await attribute(chat, { title: b.title, paras, from: batch[0], to: batch[batch.length - 1] + 1, cast: cast.people,
-        known: knownSpeakers(paras, dirs, batch[0] - 40, batch[0]), log });
-    } catch (e) { log("speakers failed, keeping the director's:", e); }
+    let spans: Map<number, Quote[]> | undefined;
+    if (unquoted.get(b.id) ?? (unquoted.set(b.id, writesSpeechUnquoted(paras)), unquoted.get(b.id))) {
+      spans = new Map();
+      try { ({ spans, said } = await findSpeech(chat, { title: b.title, paras, from: batch[0], to: batch[batch.length - 1] + 1, cast: cast.people, log })); }
+      catch (e) { log("speech finder failed, reading it as narration:", e); }
+    } else {
+      try {
+        said = await attribute(chat, { title: b.title, paras, from: batch[0], to: batch[batch.length - 1] + 1, cast: cast.people,
+          known: knownSpeakers(paras, dirs, batch[0] - 40, batch[0]), log });
+      } catch (e) { log("speakers failed, keeping the director's:", e); }
+    }
     // anyone who speaks without a voice gets one (or is matched to someone already cast) before a word is voiced
     const unknown = [...new Set([...said.values(), ...marks.flat().map((m) => m.speaker ?? "")].filter((s) => s && !/^narrat/i.test(s) && !who(cast, s)))];
     if (unknown.length) {
@@ -222,8 +232,9 @@ async function direct(b: Book, list: number[], stop: () => boolean) {
       const named = marks[n].map((m) => ({ ...m, speaker: m.speaker && !/^narrat/i.test(m.speaker) ? who(cast, m.speaker)?.name ?? "narrator" : "narrator" }));
       const directed = cutIntoStretches(b.chunks[i].text, named, cast.people);
       // narration is the narrator's and each quote its speaker's; if the speaker pass couldn't tell, the director's guess
-      dirs[i] = speakerStretches(b.chunks[i].text, i, directed, new Map([...said].map(([k, v]) => [k, who(cast, v)?.name ?? v])),
-        (q, d) => (d.speaker !== "narrator" ? d.speaker : (log(`nobody found for ${q.text.slice(0, 50)}`), "narrator")));
+      dirs[i] = speakerStretches(b.chunks[i].text, i, directed, new Map([...said].map(([k, v]) => [k, v === "narrator" ? v : who(cast, v)?.name ?? v])),
+        (q, d) => (d.speaker !== "narrator" ? d.speaker : (log(`nobody found for ${q.text.slice(0, 50)}`), "narrator")),
+        spans ? spans.get(i) ?? [] : undefined);
     });
     writeJson(directionsFile(b), dirs);
     writeJson(castFile(b), cast);
@@ -290,40 +301,50 @@ function elevenLabsKey() {
 let elevenRefused = ""; // why ElevenLabs said no (e.g. needs a paid plan); then the narrator reads new characters for the rest of this run
 
 const RECORDING = "Recorded close to a good studio microphone for an audiobook: clean, dry, full and natural sound, no reverb, no music, no radio, phone or vintage effect.";
-/** A character's sample from ElevenLabs Voice Design (the first of its previews). Throws with the reason if it can't. */
+// what every designed voice says in its sample: the same plain lines for everyone, so the choices can be
+// compared side by side and nothing from the book is given away
+const SAMPLE_TEXT = "Well, I suppose we shall have to see what happens. I can't say I mind very much either way, though I would rather know sooner than later. Is anyone else coming with us this afternoon, or is it only the two of us after all?";
 class Blocked extends Error {}
-async function elevenLabsVoice(voice: string, sample: string, out: string) {
+/** ElevenLabs Voice Design: three takes on a description, saved as [dir]/<n>.mp3 after any already there.
+ *  Returns the files (relative to HOME). Throws Blocked if it won't design this person (e.g. a child). */
+async function designVoices(voice: string, dir: string): Promise<string[]> {
   const key = elevenLabsKey();
   if (!key) throw new Error("no ElevenLabs key");
+  if (elevenRefused) throw new Error(`ElevenLabs: ${elevenRefused}`);
   // Naming the book gets the prompt blocked ("doesn't follow our safety guidelines"), so the description goes alone
   // ...and every voice asks for the same recording, so the cast sounds like one studio
   const desc = `${voice.replace(/\.?\s*$/, "")}. ${RECORDING}`.slice(0, 1000);
-  const design = (withSample: boolean) => fetch("https://api.elevenlabs.io/v1/text-to-voice/design", {
-    method: "POST", headers: { "xi-api-key": key, "content-type": "application/json" },
-    body: JSON.stringify(withSample ? { voice_description: desc, text: sample.slice(0, 1000), model_id: "eleven_multilingual_ttv_v2" }
-      : { voice_description: desc, auto_generate_text: true, model_id: "eleven_multilingual_ttv_v2" }),
-  });
-  let r = await design(sample.length >= 100);
-  let j = (await r.json().catch(() => ({}))) as { previews?: { audio_base_64: string }[]; detail?: { message?: string; status?: string; code?: string } | string };
-  // a blocked prompt is about this one character (perhaps the sample's words): try once more with ElevenLabs' own text
-  if (!r.ok && typeof j.detail === "object" && j.detail?.status === "blocked_generation" && sample.length >= 100) {
-    r = await design(false);
-    j = (await r.json().catch(() => ({}))) as typeof j;
+  type Reply = { previews?: { audio_base_64: string }[]; detail?: { message?: string; status?: string; code?: string } | string };
+  let r: Response | undefined, j: Reply = {};
+  // "too many requests": wait and ask again (ElevenLabs allows only a few designs at once)
+  for (let attempt = 0; attempt < 6; attempt++) {
+    r = await fetch("https://api.elevenlabs.io/v1/text-to-voice/design", {
+      method: "POST", headers: { "xi-api-key": key, "content-type": "application/json" },
+      body: JSON.stringify({ voice_description: desc, text: SAMPLE_TEXT, model_id: "eleven_multilingual_ttv_v2" }),
+    });
+    j = (await r.json().catch(() => ({}))) as Reply;
+    if (r.status !== 429) break;
+    log(`ElevenLabs: too many requests, trying again in ${5 * 2 ** attempt} s`);
+    await sleep(5000 * 2 ** attempt);
   }
-  if (!r.ok || !j.previews?.length) {
+  if (!r!.ok || !j.previews?.length) {
     const d = typeof j.detail === "object" ? j.detail : undefined;
-    const why = typeof j.detail === "string" ? j.detail : d?.message ?? `HTTP ${r.status}`;
+    const why = typeof j.detail === "string" ? j.detail : d?.message ?? `HTTP ${r!.status}`;
     // the account can't do it (no key, no paid plan, out of credits): stop asking for the rest of this run
-    if (r.status === 401 || r.status === 402 || (r.status === 403 && d?.status !== "blocked_generation")) elevenRefused = why;
+    if (r!.status === 401 || r!.status === 402 || (r!.status === 403 && d?.status !== "blocked_generation")) elevenRefused = why;
     throw d?.status === "blocked_generation" ? new Blocked(`ElevenLabs: ${why}`) : new Error(`ElevenLabs: ${why}`);
   }
-  const mp3 = out.replace(/\.wav$/, ".mp3");
-  fs.writeFileSync(mp3, Buffer.from(j.previews![0].audio_base_64, "base64"));
-  await run(cfg.ffmpeg, ["-y", "-loglevel", "error", "-i", mp3, "-ar", "24000", "-ac", "1", out]);
+  fs.mkdirSync(dir, { recursive: true });
+  let n = fs.readdirSync(dir).filter((f) => /^\d+\.mp3$/.test(f)).length;
+  return j.previews.map((p) => {
+    const f = path.join(dir, `${++n}.mp3`);
+    fs.writeFileSync(f, Buffer.from(p.audio_base_64, "base64"));
+    return path.relative(HOME, f).replace(/\\/g, "/");
+  });
 }
 
 /** Stock voices: a few general young-adult voices, made once and shared by every book, for characters
- *  ElevenLabs won't design. Not based on any character; picked by sex, a different one per character. */
+ *  ElevenLabs won't design. Not based on any character; offered by sex. */
 const STOCK: Record<"female" | "male", string[]> = {
   female: [
     "Female, about twenty, from southern England, educated English accent. Light, bright and youthful voice, quick and lively.",
@@ -336,47 +357,78 @@ const STOCK: Record<"female" | "male", string[]> = {
     "Male, about twenty, from London, clear modern English accent. Lively, cheeky young voice, quick to joke.",
   ],
 };
-const STOCK_TEXT = "Well, I suppose we shall have to see what happens. I can't say I mind very much either way, though I would rather know sooner than later. Is anyone else coming with us this afternoon, or is it only the two of us after all?";
-async function stockVoice(b: Book, c: Character) {
+/** The stock voices for a character's sex (made on first use), relative to HOME. */
+async function stockVoices(c: Character) {
   const sex = /^\W*male\b/i.test(c.voice) ? "male" : "female";
   const dir = path.join(HOME, "voices", "stock");
   fs.mkdirSync(dir, { recursive: true });
-  const usedFile = path.join(voicesDir(b), "stock.json"); // who already has which, so two characters don't share one
-  const used = readJson<Record<string, string>>(usedFile, {});
-  const files = STOCK[sex].map((_, n) => path.join(dir, `${sex}-${n + 1}.wav`));
-  const pick = files.find((f) => !Object.values(used).includes(path.basename(f))) ?? files[Object.keys(used).length % files.length];
-  if (!fs.existsSync(pick)) await elevenLabsVoice(STOCK[sex][files.indexOf(pick)], STOCK_TEXT, pick);
-  used[c.name] = path.basename(pick);
-  writeJson(usedFile, used);
-  return pick;
+  const out: string[] = [];
+  for (let n = 0; n < STOCK[sex].length; n++) {
+    const wav = path.join(dir, `${sex}-${n + 1}.wav`);
+    if (!fs.existsSync(wav)) {
+      const tmp = path.join(dir, `tmp-${sex}-${n + 1}`);
+      const [first] = await designVoices(STOCK[sex][n], tmp);
+      await run(cfg.ffmpeg, ["-y", "-loglevel", "error", "-i", path.join(HOME, first), "-ar", "24000", "-ac", "1", wav]);
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+    out.push(path.relative(HOME, wav).replace(/\\/g, "/"));
+  }
+  return out;
 }
 
-/** Make sure everyone who speaks in [stretches] has a voice sample. */
+/* Each character's choices of voice (what the phone's cast picker shows) and which one is theirs. */
+interface Choices { files: string[]; picked: number }
+const choicesFile = (b: Book) => path.join(voicesDir(b), "choices.json");
+const slug = (name: string) => name.replace(/[^\w.-]+/g, "_").toLowerCase();
+const choicesDir = (b: Book, name: string) => path.join(voicesDir(b), "choices", slug(name));
+/** Make choice [n] the character's voice: the sample the voice copies, and the record of it. */
+async function pickVoice(b: Book, name: string, n: number) {
+  const all = readJson<Record<string, Choices>>(choicesFile(b), {});
+  const ch = all[name];
+  if (!ch || !(n >= 0 && n < ch.files.length)) throw new Error("no such voice");
+  const src = path.join(HOME, ch.files[n]), out = voiceFile(b, name);
+  fs.mkdirSync(voicesDir(b), { recursive: true });
+  if (src.endsWith(".mp3")) await run(cfg.ffmpeg, ["-y", "-loglevel", "error", "-i", src, "-ar", "24000", "-ac", "1", out]);
+  else fs.copyFileSync(src, out);
+  uploaded.delete(`voices/${b.id.replace(/[^\w.-]/g, "_")}/${path.basename(out)}`); // the pod's copy is stale
+  ch.picked = n;
+  writeJson(choicesFile(b), all);
+}
+/** Three more choices for a character: designed, or (if ElevenLabs won't, as for children) the stock voices. */
+async function moreVoices(b: Book, c: Character): Promise<string | undefined> {
+  const all = readJson<Record<string, Choices>>(choicesFile(b), {});
+  const ch = all[c.name] ?? { files: [], picked: -1 };
+  let note: string | undefined;
+  try { ch.files.push(...await designVoices(c.voice, choicesDir(b, c.name))); }
+  catch (e) {
+    if (!(e instanceof Blocked)) throw e;
+    const stock = (await stockVoices(c)).filter((f) => !ch.files.includes(f));
+    if (!stock.length) throw new Error("ElevenLabs won't design this voice (it refuses anyone under 18), and every stock voice is already here");
+    ch.files.push(...stock);
+    note = "ElevenLabs won't design this voice (it refuses anyone under 18), so these are stock voices";
+  }
+  all[c.name] = ch;
+  writeJson(choicesFile(b), all);
+  return note;
+}
+
+/** Make sure everyone who speaks in [stretches] has a voice: three designed, the first picked (the phone can change it). */
 async function ensureVoices(b: Book, cast: Cast, stretches: Stretch[]) {
   fs.mkdirSync(voicesDir(b), { recursive: true });
   const names = [...new Set(stretches.map((s) => s.speaker).filter((s) => s !== "narrator"))];
   for (const name of names) {
     const c = who(cast, name);
-    const out = c && voiceFile(b, c.name);
-    if (!c || !out || fs.existsSync(out)) continue;
-    // their own words make the best sample text (the designer reads them in that voice)
-    const lines = stretches.filter((s) => s.speaker === name).map((s) => s.text.replace(/[“”"]/g, "").trim());
-    const sample = lines.join(" ").slice(0, 600);
-    if (!elevenRefused) {
-      try { await elevenLabsVoice(c.voice, sample, out); log(`voice for ${c.name}: ElevenLabs`); continue; }
-      catch (e) {
-        log(`voice for ${c.name}:`, e instanceof Error ? e.message : e);
-        // ElevenLabs won't design this character (it refuses anyone under 18): a stock voice instead
-        if (e instanceof Blocked) {
-          try {
-            const stock = await stockVoice(b, c);
-            fs.copyFileSync(stock, out);
-            log(`voice for ${c.name}: stock (${path.basename(stock)})`);
-            continue;
-          } catch (e2) { log(`stock voice for ${c.name}:`, e2 instanceof Error ? e2.message : e2); }
-        }
-      }
-    }
+    if (!c || fs.existsSync(voiceFile(b, c.name))) continue;
+    try {
+      await moreVoices(b, c);
+      // stock voices: one no other character in this book has yet
+      const all = readJson<Record<string, Choices>>(choicesFile(b), {});
+      const taken = new Set(Object.entries(all).filter(([k]) => k !== c.name).map(([, v]) => v.files[v.picked]));
+      const n = Math.max(0, all[c.name].files.findIndex((f) => !taken.has(f)));
+      await pickVoice(b, c.name, n);
+      log(`voice for ${c.name}: ${all[c.name].files[n]}`);
+      continue;
+    } catch (e) { log(`voice for ${c.name}:`, e instanceof Error ? e.message : e); }
     // no sample: the narrator reads their lines (better than stopping the book)
     b.note = `Some characters have no voice of their own${elevenRefused ? ` (ElevenLabs: ${elevenRefused})` : ""}; the narrator reads their lines`;
     log(`voice for ${c.name}: none; the narrator reads them`);
@@ -392,29 +444,21 @@ const DIALS: Record<number, { exaggeration: number; cfg: number }> = {
 const TEMPO = { slow: 0.92, normal: 1, fast: 1.08 } as const;
 const PAUSE = { none: 0, beat: 500, long: 1100 } as const;
 
-/** Only the words inside quote marks are a character's: "said his lady to him one day" between two
- *  of her lines is the narrator's, and so is a stretch with no quotes at all ("Mr. Bennet replied
- *  that he had not."). The director often hands a whole paragraph to whoever speaks in it. */
-function splitSpeech(s: Stretch): Stretch[] {
-  if (s.speaker === "narrator") return [s];
-  // double quotes, or British ‘single’ ones (a ’ followed by a letter is an apostrophe, not the end)
-  const bits = s.text.split(/(“[^”]*”?|"[^"]*"?|‘(?:[^’]|’(?=\w))*’?)/).map((t) => t.trim()).filter((t) => /\w/.test(t));
-  if (bits.length === 1 && !/^[“"‘]/.test(bits[0])) return [{ ...s, speaker: "narrator", level: 1, pace: "normal", sound: undefined }];
-  let first = true;
-  const out = bits.map((t) => {
-    const quoted = /^[“"‘]/.test(t);
-    const piece: Stretch = quoted ? { ...s, text: t, pause: "none", sound: first ? s.sound : undefined }
-      : { ...s, text: t, speaker: "narrator", level: 1, pace: "normal", pause: "none", sound: undefined };
-    if (quoted) first = false;
-    return piece;
-  });
-  out[out.length - 1].pause = s.pause;
-  return out;
+/** The quiet before paragraph [i]. A new paragraph in a conversation is a change of speaker, not of
+ *  subject: a turn gets a short gap and a line beside narration a little more. Headings, scene and
+ *  chapter breaks keep the phone's longer pauses. (The phone can only tell speech by quote marks.) */
+const TURN_MS = 120, ASIDE_MS = 350, PARAGRAPH_MS = 650;
+function pauseBefore(b: Book, dirs: Record<number, Stretch[]>, i: number) {
+  const base = b.chunks[i].pause;
+  if (base > PARAGRAPH_MS || !dirs[i - 1]) return base;
+  const spoken = (k: number) => dirs[k].some((s) => s.said);
+  const a = spoken(i - 1), c = spoken(i);
+  return a && c ? Math.min(base, TURN_MS) : a || c ? Math.min(base, ASIDE_MS) : base;
 }
 
 /** Voice paragraphs [list] (already directed), a few at a time, in order. */
 async function voice(b: Book, list: number[], stop: () => boolean) {
-  const dirs = Object.fromEntries(Object.entries(readJson<Record<number, Stretch[]>>(directionsFile(b), {})).map(([k, v]) => [k, v.flatMap(splitSpeech)])) as Record<number, Stretch[]>;
+  const dirs = readJson<Record<number, Stretch[]>>(directionsFile(b), {});
   const cast = readJson<Cast>(castFile(b), { people: [], aliases: {} });
   const todo = list.filter((i) => !isDone(b, i) && dirs[i]);
   if (!todo.length) return;
@@ -451,7 +495,7 @@ async function voice(b: Book, list: number[], stop: () => boolean) {
       const parts = dirs[i].map((s, n) => ({ file: path.join(out, `${i}-${n}.wav`), tempo: TEMPO[s.pace ?? "normal"], pauseAfter: PAUSE[s.pause ?? "none"] }));
       // a pause the director asked for after a paragraph's last stretch goes before the next paragraph
       const prev = dirs[i - 1]?.[dirs[i - 1].length - 1];
-      await joinAndEncode(parts, b.chunks[i].pause + PAUSE[prev?.pause ?? "none"], clipFile(b, i));
+      await joinAndEncode(parts, pauseBefore(b, dirs, i) + PAUSE[prev?.pause ?? "none"], clipFile(b, i));
       parts.forEach((p) => fs.rmSync(p.file, { force: true }));
     }
     const p = progress(b);
@@ -625,6 +669,54 @@ ${row("Desktop address", addr)}${row("Desktop code", cfg.token)}`);
       b.running = false; b.version++; books.delete(id);
       fs.rmSync(dirOf(id), { recursive: true, force: true });
       return json(res, 200, { ok: true }, cors);
+    }
+    // the cast picker: every character who speaks, their choices of voice, and which is theirs
+    if (parts[2] === "cast") {
+      const cast = readJson<Cast>(castFile(b), { people: [], aliases: {} });
+      const lines = new Map<string, number>();
+      for (const st of Object.values(readJson<Record<number, Stretch[]>>(directionsFile(b), {})))
+        for (const s of st) if (s.said && s.speaker !== "narrator") lines.set(s.speaker, (lines.get(s.speaker) ?? 0) + 1);
+      const all = readJson<Record<string, Choices>>(choicesFile(b), {});
+      const person = (c: Character) => {
+        // a voice made before choices were kept: it is their only choice so far
+        if (!all[c.name] && fs.existsSync(voiceFile(b, c.name))) {
+          const kept = path.join(choicesDir(b, c.name), "0.wav");
+          fs.mkdirSync(path.dirname(kept), { recursive: true });
+          fs.copyFileSync(voiceFile(b, c.name), kept);
+          all[c.name] = { files: [path.relative(HOME, kept).replace(/\\/g, "/")], picked: 0 };
+          writeJson(choicesFile(b), all);
+        }
+        const ch = all[c.name];
+        return { name: c.name, lines: lines.get(c.name) ?? 0, choices: ch?.files.length ?? 0, picked: ch?.picked ?? -1 };
+      };
+      if (req.method === "GET" && parts.length === 3) {
+        const people = cast.people.filter((c) => lines.has(c.name) || all[c.name]).map(person).sort((x, y) => y.lines - x.lines);
+        return json(res, 200, { people }, cors);
+      }
+      const c = parts[3] ? who(cast, decodeURIComponent(parts[3])) : undefined;
+      if (!c) return json(res, 404, { error: "nobody by that name" }, cors);
+      if (req.method === "GET" && parts[4] !== undefined) {
+        const f = all[c.name]?.files[Number(parts[4])];
+        if (!f || !fs.existsSync(path.join(HOME, f))) return json(res, 404, { error: "no such voice" }, cors);
+        const data = fs.readFileSync(path.join(HOME, f));
+        res.writeHead(200, { ...cors, "content-type": f.endsWith(".mp3") ? "audio/mpeg" : "audio/wav", "content-length": String(data.length) });
+        return res.end(data);
+      }
+      if (req.method === "POST" && parts[4] === "more") {
+        const note = await moreVoices(b, c);
+        return json(res, 200, { person: person(c), note }, cors);
+      }
+      if (req.method === "POST" && parts[4] === "pick" && parts[5] !== undefined) {
+        await pickVoice(b, c.name, Number(parts[5]));
+        // their lines are made again in the new voice (work under way is dropped and picked up again)
+        const dirs = readJson<Record<number, Stretch[]>>(directionsFile(b), {});
+        let redo = 0;
+        for (const [i, st] of Object.entries(dirs)) if (st.some((s) => s.speaker === c.name) && isDone(b, Number(i))) { fs.rmSync(clipFile(b, Number(i)), { force: true }); redo++; }
+        log(`${b.title}: ${c.name} now has voice ${Number(parts[5]) + 1}; ${redo} paragraphs to make again`);
+        if (redo) { b.version++; b.running = true; b.error = undefined; saveBook(b); void work(); }
+        return json(res, 200, { person: person(c), redo }, cors);
+      }
+      return json(res, 404, { error: "not found" }, cors);
     }
     if (req.method === "GET" && parts[2] === "clip" && parts[3]) {
       const i = Number(parts[3]);

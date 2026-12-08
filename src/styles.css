@@ -423,3 +423,21 @@ a { color: var(--accent); }
 .btn.small { min-height: 36px; padding: 0 14px; font-size: 15px; }
 .btn:disabled { opacity: 0.4; }
 .build { text-align: center; user-select: none; -webkit-user-select: none; }
+
+/* ---------- cast picker: each character's voice, for a desktop audiobook ---------- */
+.cast-sheet {
+  position: fixed; inset: 0; z-index: 70; display: flex; flex-direction: column; background: var(--bg);
+  padding-top: var(--safe-top); padding-bottom: var(--safe-bottom);
+}
+.cast-bar { display: flex; align-items: center; gap: 4px; padding: 4px 6px; border-bottom: 1px solid var(--line); }
+.cast-title { flex: 1; min-width: 0; font-weight: 600; font-size: 17px; padding-left: 8px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.cast-body { flex: 1; overflow-y: auto; padding: 8px 16px 24px; display: flex; flex-direction: column; gap: 12px; }
+.cast-body p { margin: 4px 0; }
+.cast-list { display: flex; flex-direction: column; border: 1px solid var(--line); border-radius: 14px; overflow: hidden; background: var(--surface); }
+.cast-row {
+  display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 56px; padding: 8px 14px;
+  border: none; border-bottom: 1px solid var(--line); background: none; text-align: left; width: 100%;
+}
+.cast-row:last-child { border-bottom: none; }
+.cast-play.playing { background: var(--accent-soft); color: var(--accent-soft-ink); }
+.cast-picked { font-size: 14px; font-weight: 600; color: var(--accent); padding: 0 8px; }

@@ -688,16 +688,23 @@ test("desktop audiobook: sends the book from here, streams paragraphs as they're
   const sent: { chunks: { text: string; pause: number }[]; startAt: number; run: boolean }[] = [];
   const headers: Record<string, string>[] = [];
   let asks = 0;
+  let cast = { name: "Maren Holt", lines: 12, choices: 3, picked: 0 };
+  const picks: number[] = [];
   await page.route("https://desktop.test/**", async (route) => {
     const r = route.request();
     headers.push(r.headers());
     const url = new URL(r.url());
     const progress = { id: "x", title: "t", total: 40, done: 3, readyFrom: 0, aheadCount: 3, running: true };
     if (r.method() === "PUT") { sent.push(JSON.parse(r.postData()!)); return route.fulfill({ json: progress }); }
-    const clip = url.pathname.match(/\/clip\/(\d+)$/);
+    // the cast picker
+    if (url.pathname.endsWith("/cast")) return route.fulfill({ json: { people: [cast] } });
+    if (url.pathname.endsWith("/more")) { cast = { ...cast, choices: cast.choices + 3 }; return route.fulfill({ json: { person: cast } }); }
+    const pick = url.pathname.match(/\/pick\/(\d+)$/);
+    if (pick) { cast = { ...cast, picked: Number(pick[1]) }; picks.push(Number(pick[1])); return route.fulfill({ json: { person: cast, redo: 4 } }); }
+    const clip = url.pathname.match(/\/clip\/(\d+)$/) ?? url.pathname.match(/\/cast\/[^/]+\/(\d+)$/);
     if (clip) {
       // the first part asked for isn't ready the first time: the phone waits and asks again
-      if (asks++ === 0) return route.fulfill({ status: 202, json: { ready: false, ...progress } });
+      if (url.pathname.includes("/clip/") && asks++ === 0) return route.fulfill({ status: 202, json: { ready: false, ...progress } });
       const rate = 8000, n = rate / 4, b = Buffer.alloc(44 + n * 2);
       b.write("RIFF", 0); b.writeUInt32LE(36 + n * 2, 4); b.write("WAVE", 8); b.write("fmt ", 12); b.writeUInt32LE(16, 16);
       b.writeUInt16LE(1, 20); b.writeUInt16LE(1, 22); b.writeUInt32LE(rate, 24); b.writeUInt32LE(rate * 2, 28); b.writeUInt16LE(2, 32); b.writeUInt16LE(16, 34);
@@ -727,7 +734,20 @@ test("desktop audiobook: sends the book from here, streams paragraphs as they're
   // a new chapter starts after a longer quiet; the very first piece has none
   expect(sent[0].chunks[0].pause).toBe(0);
   expect(Math.max(...sent[0].chunks.map((c) => c.pause))).toBeGreaterThanOrEqual(2500);
-  await page.keyboard.press("Escape");
+
+  // the cast: hear a character's voices, pick another, make more
+  await page.getByRole("button", { name: "Voices" }).click();
+  await expect(page.getByText("Your cast")).toBeVisible();
+  await page.getByRole("button", { name: /Maren Holt.*12 lines · voice 1/ }).click();
+  await page.getByRole("button", { name: "Play voice 2" }).click();
+  await page.getByRole("button", { name: "Pick" }).nth(0).click();
+  await expect(page.getByText(/4 paragraphs with Maren Holt are being made again/)).toBeVisible();
+  expect(picks).toEqual([1]);
+  await page.getByRole("button", { name: "Make 3 more" }).click();
+  await expect(page.getByRole("button", { name: "Play voice 6" })).toBeVisible();
+  await page.getByRole("button", { name: "Back to the cast" }).click();
+  await expect(page.getByRole("button", { name: /voice 2/ })).toBeVisible();
+  await page.getByRole("button", { name: "Close" }).click();
 
   await page.getByRole("button", { name: "Read aloud" }).click();
   await expect(page.getByText(/desktop is still making this part/)).toBeVisible();
