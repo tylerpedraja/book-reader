@@ -145,20 +145,20 @@ export function knownSpeakers(paras: string[], dirs: Record<number, Stretch[]>, 
   return known;
 }
 
-/** Books that write speech without quote marks ("Maybe I should sleep in here, Daddo says."): hardly
+/** Books that write speech without quote marks ("We should go now, Uncle Ned says."): hardly
  *  any paragraph has a quoted line. Then a model has to find the spoken words as well as the speaker. */
 export function writesSpeechUnquoted(paras: string[]) {
   const quoted = paras.reduce((n, t) => n + (quotesIn(t).length ? 1 : 0), 0);
   return paras.length > 50 && quoted / paras.length < 0.03;
 }
 
-const FIND_SYSTEM = `You find the dialogue in a novel that writes speech WITHOUT quote marks, e.g. "Maybe I should sleep in here tonight, Daddo says. Yeah, why not."
+const FIND_SYSTEM = `You find the dialogue in a novel that writes speech WITHOUT quote marks, e.g. "We should go now, Uncle Ned says. Before it rains."
 Go through EVERY numbered paragraph ([P12] …) and decide whether someone says words out loud in it. For each paragraph give:
 - "why": under 12 words.
-- "spoken": true only if it contains words actually said aloud to someone. Narration is not speech, and neither are the narrator's thoughts, wonderings and questions to themself ("Is he upset?", "Where's Mommy?"), reported speech ("He said he would go"), signs, letters, chapter numbers or headings.
-- "speaker": who says it: a cast name exactly as listed, or for someone new their usual name in the book (a name, not "his wife"); "narrator" if the one telling the story ("I") says it aloud; "" if not spoken. Work it out from tags, who is answered or addressed, and the back-and-forth. A line can be a paragraph on its own, introduced at the end of the one before ("...and Kelvin said,").
-- "not_said": when spoken, every piece of the paragraph that is NOT the spoken words, copied exactly: the speech tags ("Daddo says", "he says with his back to me still") and any narration around them. Everything else in the paragraph counts as said. [] when the whole paragraph is said, or when not spoken.
-Example: [P5] You know, Daddo says, a lot of people have stories like yours. → {"p":5,"why":"Daddo talks to Bela","spoken":true,"speaker":"Daddo","not_said":["Daddo says,"]}
+- "spoken": true only if it contains words actually said aloud to someone. Narration is not speech, and neither are the narrator's thoughts, wonderings and questions to themself ("Is she angry?", "Where did he go?"), reported speech ("He said he would go"), signs, letters, chapter numbers or headings.
+- "speaker": who says it: a cast name exactly as listed, or for someone new their usual name in the book (a name, not "his wife"); "narrator" if the one telling the story ("I") says it aloud; "" if not spoken. Work it out from tags, who is answered or addressed, and the back-and-forth. A line can be a paragraph on its own, introduced at the end of the one before ("...and then Rosa said,").
+- "not_said": when spoken, every piece of the paragraph that is NOT the spoken words, copied exactly: the speech tags ("Uncle Ned says", "she says without looking up") and any narration around them. Everything else in the paragraph counts as said. [] when the whole paragraph is said, or when not spoken.
+Example: [P5] Listen, Uncle Ned says, the river is higher than last year. → {"p":5,"why":"Ned warns the boy","spoken":true,"speaker":"Uncle Ned","not_said":["Uncle Ned says,"]}
 <before> and <after> are context only.
 Reply with JSON only: {"paragraphs":[{"p":12,"why":"…","spoken":false,"speaker":"","not_said":[]}]}, one per numbered paragraph, in order.`;
 const FIND_SCHEMA = { type: "object", required: ["paragraphs"], properties: { paragraphs: { type: "array", items: {
@@ -175,13 +175,13 @@ function locate(text: string, words: string, from: number): [number, number] | u
 }
 
 /** The spoken parts of a paragraph: all of it but the pieces that aren't said (tags, narration). */
-const SAY = "says|said|asks|asked|yells|yelled|shouts|shouted|whispers|whispered|calls|called|answers|answered|replies|replied|tells|told|goes|went|cries|cried|mutters|muttered|screams|screamed|laughs|laughed|adds|added";
+const SAY = "says?|said|asks?|asked|yells?|yelled|shouts?|shouted|whispers?|whispered|answers?|answered|replies|reply|replied|mutters?|muttered|screams?|screamed";
 const escapeRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-/** Speech tags the model left in ("…, Daddo says with his back to me still. …"): a name or pronoun and a
- *  saying word, after a break in the sentence, up to the next punctuation. */
-function tagsIn(text: string, names: string[]) {
-  const who = [...names.map(escapeRe), "he", "she", "I", "they", "we", "you"].join("|");
-  const re = new RegExp(`(?<=^|[,.?!…—-]\\s)(?:${who})\\s+(?:${SAY})\\b[^.,?!…]{0,50}[.,?!…]`, "gi");
+/** Speech tags the model left in ("…, Uncle Ned says without looking up. …", "…? I ask."): a name or
+ *  pronoun and a saying word, after a comma, question or exclamation mark, up to the next punctuation. */
+export function tagsIn(text: string, names: string[]) {
+  const who = [...names.map(escapeRe), "[A-Z][\\w’']+(?: [A-Z][\\w’']+)?", "[Hh]e", "[Ss]he", "I"].join("|");
+  const re = new RegExp(`(?<=^|[,?!…—-]\\s)(?:${who})\\s+(?:${SAY})\\b[^.,?!…]{0,50}[.,?!…]`, "g");
   return [...text.matchAll(re)].map((m) => [m.index!, m.index! + m[0].length] as [number, number]);
 }
 
@@ -190,7 +190,7 @@ function spokenParts(text: string, p: number, notSaid: string[], names: string[]
   let from = 0;
   for (const piece of notSaid) {
     if (!/\w/.test(piece.replace(/^\s*\[P\d+\]\s*/, ""))) continue;
-    // as copied, else without the punctuation at its ends ("Daddo says," for "Daddo says.")
+    // as copied, else without the punctuation at its ends ("Ned says," for "Ned says.")
     const bare = piece.replace(/^[\s,.;:!?]+|[\s,.;:!?]+$/g, "");
     const hit = locate(text, piece, from) ?? locate(text, piece, 0) ?? locate(text, bare, from) ?? locate(text, bare, 0);
     if (!hit) { if (!new RegExp(`\\b(${SAY})\\b`, "i").test(piece)) log?.(`speech finder: not in P${p}: ${piece.slice(0, 50)}`); continue; }
@@ -234,7 +234,7 @@ export async function findSpeech(chat: Chat, opts: { title: string; paras: strin
     if (found.length === b - a) found.forEach((f, k) => (f.p = a + k));
     for (const f of found) {
       if (!f.spoken || !(f.p >= a && f.p < b) || spans.has(f.p)) continue;
-      // "…and Kelvin said," leads into the next paragraph's line: itself narration
+      // "…and then Rosa said," leads into the next paragraph's line: itself narration
       if (new RegExp(`\\b(${SAY})\\s*[,:]$`, "i").test(paras[f.p].trim())) continue;
       const parts = spokenParts(paras[f.p], f.p, Array.isArray(f.not_said) ? f.not_said.filter((x) => typeof x === "string") : [], opts.cast.map((c) => c.name), opts.log);
       const s = (f.speaker ?? "").trim();
