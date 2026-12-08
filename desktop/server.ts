@@ -73,6 +73,7 @@ interface Book {
   error?: string;
   note?: string;             // something worth knowing that isn't an error (e.g. how voices were made)
   podUsd?: number;           // what RunPod pods have cost for this book, roughly
+  speechUsd?: number;        // what Gemini has cost for finding who says what
 }
 // stamp on everything made, so a later change of model or method never mixes into a book
 // (v4: a speaker pass decides who says each quote; text tidied and dials calmed so statements end like statements)
@@ -145,6 +146,40 @@ async function chat(system: string, user: string, maxTokens: number, schema: obj
   if (!r.ok) throw new Error(`director: ${r.status} ${await r.text()}`);
   return ((await r.json()) as { choices: { message: { content: string } }[] }).choices[0].message.content;
 }
+/* ---------- who says what: Gemini reads that closely (the pod's model got 85-89% on a hand-checked
+   stretch, Gemini 3.8 Flash 100%), about $2 a book. The key stays in this computer's environment. ---------- */
+const SPEECH_MODEL = "gemini-3.8-flash";
+const SPEECH_PRICE = { input: 0.75, output: 3.75 }; // $ per million tokens (src/cost.ts)
+let geminiKey: string | undefined | null = null;
+function geminiApiKey() {
+  if (geminiKey !== null) return geminiKey;
+  geminiKey = process.env.GEMINI_API_KEY?.trim() || undefined;
+  if (!geminiKey && process.platform === "win32") {
+    try { geminiKey = execFileSync("powershell", ["-NoProfile", "-Command", "[Environment]::GetEnvironmentVariable('GEMINI_API_KEY','User')"], { encoding: "utf8" }).trim() || undefined; } catch { /* none */ }
+  }
+  return geminiKey;
+}
+/** The chat the speech passes use: Gemini if there's a key (its cost noted on the book), else the pod's director. */
+function speechChat(b: Book) {
+  const key = geminiApiKey();
+  if (!key) return chat;
+  return async (system: string, user: string, _maxTokens: number, schema: object) => {
+    for (let attempt = 0; ; attempt++) {
+      const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${SPEECH_MODEL}:generateContent`, {
+        method: "POST", headers: { "content-type": "application/json", "x-goog-api-key": key },
+        body: JSON.stringify({ systemInstruction: { parts: [{ text: system }] }, contents: [{ role: "user", parts: [{ text: user }] }],
+          generationConfig: { responseMimeType: "application/json", responseJsonSchema: schema, temperature: 0.2, thinkingConfig: { thinkingLevel: "low" } } }),
+      });
+      const j = (await r.json().catch(() => ({}))) as { candidates?: { content?: { parts?: { text?: string }[] } }[]; usageMetadata?: Record<string, number>; error?: { message?: string } };
+      if ((r.status === 429 || r.status >= 500) && attempt < 4) { await sleep(5000 * 2 ** attempt); continue; }
+      if (!r.ok) throw new Error(`Gemini: ${j.error?.message ?? r.status}`);
+      const u = j.usageMetadata ?? {};
+      b.speechUsd = (b.speechUsd ?? 0) + ((u.promptTokenCount ?? 0) * SPEECH_PRICE.input + ((u.candidatesTokenCount ?? 0) + (u.thoughtsTokenCount ?? 0)) * SPEECH_PRICE.output) / 1e6;
+      return j.candidates?.[0]?.content?.parts?.map((p) => p.text ?? "").join("") ?? "";
+    }
+  };
+}
+
 const MARKS_SCHEMA = { type: "object", required: ["cast", "p"], properties: {
   cast: { type: "array", items: { type: "object", required: ["name", "voice"], properties: { name: { type: "string" }, voice: { type: "string" } } } },
   p: { type: "array", items: { type: "array", items: { type: "object", required: ["at", "speaker", "style", "level", "pace", "pause_after"], properties: {
@@ -207,11 +242,11 @@ async function direct(b: Book, list: number[], stop: () => boolean) {
     let spans: Map<number, Quote[]> | undefined;
     if (unquoted.get(b.id) ?? (unquoted.set(b.id, writesSpeechUnquoted(paras)), unquoted.get(b.id))) {
       spans = new Map();
-      try { ({ spans, said } = await findSpeech(chat, { title: b.title, paras, from: batch[0], to: batch[batch.length - 1] + 1, cast: cast.people, log })); }
+      try { ({ spans, said } = await findSpeech(speechChat(b), { title: b.title, paras, from: batch[0], to: batch[batch.length - 1] + 1, cast: cast.people, log })); }
       catch (e) { log("speech finder failed, reading it as narration:", e); }
     } else {
       try {
-        said = await attribute(chat, { title: b.title, paras, from: batch[0], to: batch[batch.length - 1] + 1, cast: cast.people,
+        said = await attribute(speechChat(b), { title: b.title, paras, from: batch[0], to: batch[batch.length - 1] + 1, cast: cast.people,
           known: knownSpeakers(paras, dirs, batch[0] - 40, batch[0]), log });
       } catch (e) { log("speakers failed, keeping the director's:", e); }
     }
@@ -596,7 +631,7 @@ let lastPodBook: Book | undefined;
 async function releasePod(b?: Book) {
   podReady = false;
   const usd = await pod.release();
-  if (b && usd > 0) { b.podUsd = (b.podUsd ?? 0) + usd; b.note = `RunPod so far: about $${b.podUsd.toFixed(2)}`; saveBook(b); }
+  if (b && usd > 0) { b.podUsd = (b.podUsd ?? 0) + usd; b.note = `RunPod so far: about $${b.podUsd.toFixed(2)}${b.speechUsd ? `, Gemini about $${b.speechUsd.toFixed(2)}` : ""}`; saveBook(b); }
 }
 const sleep = (ms: number) => new Promise((ok) => setTimeout(ok, ms));
 
