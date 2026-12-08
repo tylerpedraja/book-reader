@@ -77,7 +77,7 @@ interface Book {
 // stamp on everything made, so a later change of model or method never mixes into a book
 // (v4: a speaker pass decides who says each quote; text tidied and dials calmed so statements end like statements)
 // (v5: speech found without quote marks in books that write it that way; the hub sets the pause between turns)
-const RENDER_STAMP = "chatterbox|director-v5|speech-2|turn-pauses";
+const RENDER_STAMP = "chatterbox|director-v5|speech-3|turn-pauses";
 
 const dirOf = (id: string) => path.join(BOOKS, id.replace(/[^\w.-]/g, "_"));
 const readJson = <T>(f: string, fallback: T): T => { try { return JSON.parse(fs.readFileSync(f, "utf8")) as T; } catch { return fallback; } };

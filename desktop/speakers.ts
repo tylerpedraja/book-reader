@@ -155,7 +155,7 @@ export function writesSpeechUnquoted(paras: string[]) {
 const FIND_SYSTEM = `You find the dialogue in a novel that writes speech WITHOUT quote marks, e.g. "We should go now, Uncle Ned says. Before it rains."
 Go through EVERY numbered paragraph ([P12] …) and decide whether someone says words out loud in it. For each paragraph give:
 - "why": under 12 words.
-- "spoken": true only if it contains words actually said aloud to someone. Narration is not speech, and neither are the narrator's thoughts, wonderings and questions to themself ("Is she angry?", "Where did he go?"), reported speech ("He said he would go"), signs, letters, chapter numbers or headings.
+- "spoken": true if anyone says words out loud in it: to someone, to a room, to a sleeping child, or to themself. A paragraph of nothing but a character talking, with no tag at all (a long speech that carries on from the paragraph before), is spoken. Narration is not speech, and neither are the narrator's thoughts, wonderings and questions to themself ("Is she angry?", "Where did he go?"), reported speech ("He said he would go"), signs, letters, chapter numbers or headings.
 - "speaker": who says it: a cast name exactly as listed, or for someone new their usual name in the book (a name, not "his wife"); "narrator" if the one telling the story ("I") says it aloud; "" if not spoken. Work it out from tags, who is answered or addressed, and the back-and-forth. A line can be a paragraph on its own, introduced at the end of the one before ("...and then Rosa said,").
 - "not_said": when spoken, every piece of the paragraph that is NOT the spoken words, copied exactly: the speech tags ("Uncle Ned says", "she says without looking up") and any narration around them. Everything else in the paragraph counts as said. [] when the whole paragraph is said, or when not spoken.
 Example: [P5] Listen, Uncle Ned says, the river is higher than last year. → {"p":5,"why":"Ned warns the boy","spoken":true,"speaker":"Uncle Ned","not_said":["Uncle Ned says,"]}
@@ -228,8 +228,12 @@ export async function findSpeech(chat: Chat, opts: { title: string; paras: strin
     const numbered = paras.slice(a, b).map((t, k) => `[P${a + k}] ${t}`).join("\n\n");
     const user = `Book: ${opts.title}\n\n<cast>\n${castText}\n</cast>\n\n${before ? `<before>\n${before}\n</before>\n\n` : ""}<text>\n${numbered}\n</text>${after ? `\n\n<after>\n${after}\n</after>` : ""}\n\nGo through P${a} to P${b - 1}.`;
     let found: { p: number; spoken: boolean; speaker: string; not_said: string[] }[] = [];
-    try { found = (JSON.parse(await chat(FIND_SYSTEM, user, 300 + 60 * (b - a), FIND_SCHEMA)) as { paragraphs: typeof found }).paragraphs ?? []; }
-    catch (e) { opts.log?.("speech finder: reply unreadable", e instanceof Error ? e.message : e); }
+    // room for every paragraph's answer, and for narration copied into not_said; an answer cut off or
+    // garbled loses the whole batch, so it is asked once more
+    for (let attempt = 0; attempt < 2 && !found.length; attempt++) {
+      try { found = (JSON.parse(await chat(FIND_SYSTEM, user, 500 + 100 * (b - a) + Math.round(chars / 3), FIND_SCHEMA)) as { paragraphs: typeof found }).paragraphs ?? []; }
+      catch (e) { opts.log?.(`speech finder: reply unreadable${attempt ? "" : ", asking again"}`, e instanceof Error ? e.message : e); }
+    }
     // one answer per paragraph, in order: go by the order (the numbers it gives can slip by one)
     if (found.length === b - a) found.forEach((f, k) => (f.p = a + k));
     for (const f of found) {
