@@ -406,8 +406,11 @@ async function stockVoices(c: Character) {
   for (let n = 0; n < STOCK[sex].length; n++) {
     const wav = path.join(dir, `${sex}-${n + 1}.wav`);
     if (!fs.existsSync(wav)) {
+      if (out.length && Date.now() < elevenBusyUntil) continue; // can't make more now: offer the ones there are
       const tmp = path.join(dir, `tmp-${sex}-${n + 1}`);
-      const [first] = await designVoices(STOCK[sex][n], tmp);
+      let first: string;
+      try { [first] = await designVoices(STOCK[sex][n], tmp); }
+      catch (e) { if (out.length) { log(`stock voice ${sex}-${n + 1}:`, e instanceof Error ? e.message : e); continue; } throw e; }
       await run(cfg.ffmpeg, ["-y", "-loglevel", "error", "-i", path.join(HOME, first), "-ar", "24000", "-ac", "1", wav]);
       fs.rmSync(tmp, { recursive: true, force: true });
     }
@@ -453,12 +456,15 @@ async function moreVoices(b: Book, c: Character): Promise<string | undefined> {
 }
 
 /** Make sure everyone who speaks in [stretches] has a voice: three designed, the first picked (the phone can change it). */
+const voiceTried = new Map<string, number>(); // book:character -> when a voice was last asked for
 async function ensureVoices(b: Book, cast: Cast, stretches: Stretch[]) {
   fs.mkdirSync(voicesDir(b), { recursive: true });
   const names = [...new Set(stretches.map((s) => s.speaker).filter((s) => s !== "narrator"))];
   for (const name of names) {
     const c = who(cast, name);
     if (!c || fs.existsSync(voiceFile(b, c.name))) continue;
+    if (Date.now() - (voiceTried.get(`${b.id}:${c.name}`) ?? 0) < 30 * 60e3) continue;
+    voiceTried.set(`${b.id}:${c.name}`, Date.now());
     try {
       await moreVoices(b, c);
       // stock voices: one no other character in this book has yet
