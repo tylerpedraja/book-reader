@@ -490,6 +490,7 @@ async function voice(b: Book, list: number[], stop: () => boolean) {
     }
     const r = await ask({ op: "lines", items: items.map((x, k) => ({ ...x, ref: `voices/${b.id.replace(/[^\w.-]/g, "_")}/${path.basename(x.ref)}`, out: `work/${k}.wav` })) });
     if (!r.ok) throw new Error(r.error);
+    if (stop()) return; // a voice was changed meanwhile (or paused): these lines are made again
     (r.audio as string[]).forEach((a, k) => fs.writeFileSync(items[k].out, Buffer.from(a, "base64")));
     for (const i of group) {
       const parts = dirs[i].map((s, n) => ({ file: path.join(out, `${i}-${n}.wav`), tempo: TEMPO[s.pace ?? "normal"], pauseAfter: PAUSE[s.pause ?? "none"] }));
