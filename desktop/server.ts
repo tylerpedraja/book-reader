@@ -699,9 +699,13 @@ ${row("Desktop address", addr)}${row("Desktop code", cfg.token)}`);
       const j = JSON.parse(await body(req)) as { title: string; chunks: Chunk[]; startAt?: number; run?: boolean };
       if (!Array.isArray(j.chunks) || !j.chunks.length) return json(res, 400, { error: "no paragraphs" }, cors);
       const chunks = j.chunks.map((c) => ({ text: String(c.text), pause: Number(c.pause) || 0 }));
-      const same = b && JSON.stringify(b.chunks) === JSON.stringify(chunks);
-      if (!b || !same) {
-        if (b) fs.rmSync(dirOf(id), { recursive: true, force: true }); // the book changed: start over
+      const sameText = b && JSON.stringify(b.chunks.map((c) => c.text)) === JSON.stringify(chunks.map((c) => c.text));
+      if (b && sameText && JSON.stringify(b.chunks) !== JSON.stringify(chunks)) {
+        // only the pauses changed (a newer phone): keep the work, use its pauses from here on
+        b.chunks = chunks;
+      } else if (!b || !sameText) {
+        // the book's text changed: start over, but keep the characters' voices (they cost ElevenLabs designs)
+        if (b) for (const f of fs.readdirSync(dirOf(id))) if (f !== "voices") fs.rmSync(path.join(dirOf(id), f), { recursive: true, force: true });
         b = { id, title: String(j.title ?? ""), chunks, startAt: 0, running: false, version: (b?.version ?? 0) + 1, stamp: RENDER_STAMP };
         books.set(id, b);
       }
