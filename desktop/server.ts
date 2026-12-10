@@ -74,6 +74,8 @@ interface Book {
   note?: string;             // something worth knowing that isn't an error (e.g. how voices were made)
   podUsd?: number;           // what RunPod pods have cost for this book, roughly
   speechUsd?: number;        // what Gemini has cost for finding who says what
+  castFound?: boolean;       // the whole book was read for its cast before starting (so voices can be picked first)
+  castLines?: Record<string, number>; // roughly how often each of them speaks, from that reading
 }
 // stamp on everything made, so a later change of model or method never mixes into a book
 // (v4: a speaker pass decides who says each quote; text tidied and dials calmed so statements end like statements)
@@ -202,6 +204,33 @@ const CASTING = `You cast an audiobook. Some people speak in the book but have n
 const CASTING_SCHEMA = { type: "object", required: ["people"], properties: { people: { type: "array", items: { type: "object", required: ["name"], properties: { name: { type: "string" }, same_as: { type: "string" }, voice: { type: "string" } } } } } };
 
 interface Cast { people: Character[]; aliases: Record<string, string> }
+const CAST_ALL = `You cast an audiobook. Read the whole book and list every character who says words out loud at least once. Leave out the narrator who tells the story. For each give "name" (what the book calls them most), "aliases" (every other name the book uses for them: nicknames, surnames, titles, "Mom"), "lines" (roughly how many times they speak) and "voice": ${VOICE_WORDS}. Most lines first. Reply with JSON only.`;
+const CAST_ALL_SCHEMA = { type: "object", required: ["people"], properties: { people: { type: "array", items: { type: "object", required: ["name", "aliases", "lines", "voice"],
+  properties: { name: { type: "string" }, aliases: { type: "array", items: { type: "string" } }, lines: { type: "integer" }, voice: { type: "string" } } } } } };
+/** The whole book's speaking cast, read once by Gemini before anything is made, so the phone can have voices
+ *  picked first. Added to what's already cast (nobody is renamed or dropped). Without a Gemini key, nothing. */
+async function castBook(b: Book) {
+  if (b.castFound || !geminiApiKey()) return;
+  const text = b.chunks.map((c) => c.text).join("\n\n").slice(0, 3_500_000);
+  log(`${b.title}: reading the whole book for its cast`);
+  const j = JSON.parse(await speechChat(b)(CAST_ALL, `Book: ${b.title}\n\n<book>\n${text}\n</book>`, 16000, CAST_ALL_SCHEMA)) as
+    { people?: { name: string; aliases?: string[]; lines?: number; voice?: string }[] };
+  const cast = readJson<Cast>(castFile(b), { people: [], aliases: {} });
+  b.castLines ??= {};
+  for (const p of j.people ?? []) {
+    const name = p.name?.trim().slice(0, 60);
+    if (!name || /^narrat/i.test(name)) continue;
+    let c = who(cast, name);
+    if (!c && p.voice) { c = { name, voice: p.voice.trim().slice(0, 400) }; cast.people.push(c); }
+    if (!c) continue;
+    for (const a of p.aliases ?? []) if (a.trim() && !who(cast, a.trim())) cast.aliases[a.trim().toLowerCase()] = c.name;
+    b.castLines[c.name] = Math.max(b.castLines[c.name] ?? 0, Number(p.lines) || 1);
+  }
+  writeJson(castFile(b), cast);
+  b.castFound = true;
+  saveBook(b);
+  log(`${b.title}: ${Object.keys(b.castLines).length} speaking characters found`);
+}
 const castFile = (b: Book) => path.join(dirOf(b.id), "cast.json");
 const directionsFile = (b: Book) => path.join(dirOf(b.id), "directions.json");
 /** A speaker's cast entry, through nicknames the casting call found. */
@@ -712,10 +741,12 @@ ${row("Desktop address", addr)}${row("Desktop code", cfg.token)}`);
           writeJson(choicesFile(b), all);
         }
         const ch = all[c.name];
-        return { name: c.name, lines: lines.get(c.name) ?? 0, choices: ch?.files.length ?? 0, picked: ch?.picked ?? -1 };
+        return { name: c.name, lines: lines.get(c.name) || b!.castLines?.[c.name] || 0, choices: ch?.files.length ?? 0, picked: ch?.picked ?? -1 };
       };
-      if (req.method === "GET" && parts.length === 3) {
-        const people = cast.people.filter((c) => lines.has(c.name) || all[c.name]).map(person).sort((x, y) => y.lines - x.lines);
+      if ((req.method === "GET" && parts.length === 3) || (req.method === "POST" && parts[3] === "find" && parts.length === 4)) {
+        // "find": the whole book read for its cast first (once), so voices can be picked before anything is made
+        if (req.method === "POST") { await castBook(b); Object.assign(cast, readJson<Cast>(castFile(b), cast)); }
+        const people = cast.people.filter((c) => lines.has(c.name) || all[c.name] || b!.castLines?.[c.name]).map(person).sort((x, y) => y.lines - x.lines);
         return json(res, 200, { people }, cors);
       }
       const c = parts[3] ? who(cast, decodeURIComponent(parts[3])) : undefined;

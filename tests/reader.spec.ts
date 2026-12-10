@@ -705,16 +705,18 @@ test("desktop audiobook: sends the book from here, streams paragraphs as they're
   const sent: { chunks: { text: string; pause: number }[]; startAt: number; run: boolean }[] = [];
   const headers: Record<string, string>[] = [];
   let asks = 0;
-  let cast = { name: "Maren Holt", lines: 12, choices: 3, picked: 0 };
+  let cast = { name: "Maren Holt", lines: 12, choices: 0, picked: -1 };
   const picks: number[] = [];
+  let starts = 0;
   await page.route("https://desktop.test/**", async (route) => {
     const r = route.request();
     headers.push(r.headers());
     const url = new URL(r.url());
     const progress = { id: "x", title: "t", total: 40, done: 3, readyFrom: 0, aheadCount: 3, running: true };
     if (r.method() === "PUT") { sent.push(JSON.parse(r.postData()!)); return route.fulfill({ json: progress }); }
-    // the cast picker
-    if (url.pathname.endsWith("/cast")) return route.fulfill({ json: { people: [cast] } });
+    // the cast picker (before starting, the whole book is read for its cast)
+    if (url.pathname.endsWith("/cast") || url.pathname.endsWith("/cast/find")) return route.fulfill({ json: { people: [cast] } });
+    if (url.pathname.endsWith("/start")) { starts++; return route.fulfill({ json: progress }); }
     if (url.pathname.endsWith("/more")) { cast = { ...cast, choices: cast.choices + 3 }; return route.fulfill({ json: { person: cast } }); }
     const pick = url.pathname.match(/\/pick\/(\d+)$/);
     if (pick) { cast = { ...cast, picked: Number(pick[1]) }; picks.push(Number(pick[1])); return route.fulfill({ json: { person: cast, redo: 4 } }); }
@@ -743,8 +745,9 @@ test("desktop audiobook: sends the book from here, streams paragraphs as they're
   const frame = await openBook(page);
   await page.getByRole("button", { name: "Text size and theme" }).click();
   await page.getByRole("switch", { name: /audiobook on the desktop/ }).click();
-  await expect(page.getByText(/Making: [\d,]+ of [\d,]+ paragraphs ready|Starting: renting a GPU/)).toBeVisible();
-  expect(sent[0].run).toBe(true);
+  // sent paused; voices are picked first, then it starts
+  await expect(page.getByText("Pick voices")).toBeVisible();
+  expect(sent[0].run).toBe(false);
   expect(sent[0].startAt).toBe(0);
   expect(sent[0].chunks[0].text).toContain("The Keeper");
   expect(sent[0].chunks.length).toBeGreaterThan(10);
@@ -752,18 +755,24 @@ test("desktop audiobook: sends the book from here, streams paragraphs as they're
   expect(sent[0].chunks[0].pause).toBe(0);
   expect(Math.max(...sent[0].chunks.map((c) => c.pause))).toBeGreaterThanOrEqual(2500);
 
-  // the cast: hear a character's voices, pick another, make more
-  await page.getByRole("button", { name: "Voices" }).click();
-  await expect(page.getByText("Your cast")).toBeVisible();
-  await page.getByRole("button", { name: /Maren Holt.*12 lines · voice 1/ }).click();
+  // the cast: a character with no voices gets three made on opening; hear one, pick it, make more
+  await page.getByRole("button", { name: /Maren Holt.*12 lines · no voice yet/ }).click();
   await page.getByRole("button", { name: "Play voice 2" }).click();
-  await page.getByRole("button", { name: "Pick" }).nth(0).click();
+  await page.getByRole("button", { name: "Pick" }).nth(1).click();
   await expect(page.getByText(/4 paragraphs with Maren Holt are being made again/)).toBeVisible();
   expect(picks).toEqual([1]);
   await page.getByRole("button", { name: "Make 3 more" }).click();
   await expect(page.getByRole("button", { name: "Play voice 6" })).toBeVisible();
   await page.getByRole("button", { name: "Back to the cast" }).click();
   await expect(page.getByRole("button", { name: /voice 2/ })).toBeVisible();
+  await page.getByRole("button", { name: "Start the audiobook" }).click();
+  await expect(page.getByText("Pick voices")).toBeHidden();
+  expect(starts).toBe(1);
+  // the Voices button opens the same cast later
+  await page.getByRole("button", { name: "Text size and theme" }).click();
+  await expect(page.getByText(/Making: [\d,]+ of [\d,]+ paragraphs ready|Starting: renting a GPU/)).toBeVisible();
+  await page.getByRole("button", { name: "Voices" }).click();
+  await expect(page.getByText("Your cast")).toBeVisible();
   await page.getByRole("button", { name: "Close" }).click();
 
   await page.getByRole("button", { name: "Read aloud" }).click();

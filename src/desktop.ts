@@ -47,6 +47,7 @@ export async function bookProgress(id: string): Promise<DesktopBook | undefined>
   catch (e) { if (e instanceof DesktopError && /isn't on the desktop/.test(e.message)) return undefined; throw e; }
 }
 
+export const startBook = async (id: string) => (await (await call(`/books/${encodeURIComponent(id)}/start`, { method: "POST" })).json()) as DesktopBook;
 export const pauseBook = async (id: string) => (await (await call(`/books/${encodeURIComponent(id)}/pause`, { method: "POST" })).json()) as DesktopBook;
 
 /** One paragraph's audio, or undefined if the desktop hasn't made it yet. */
@@ -60,6 +61,8 @@ export async function desktopClip(id: string, index: number): Promise<{ bytes: A
 export interface CastPerson { name: string; lines: number; choices: number; picked: number }
 const castPath = (id: string, name?: string) => `/books/${encodeURIComponent(id)}/cast${name !== undefined ? `/${encodeURIComponent(name)}` : ""}`;
 export const castList = async (id: string) => ((await (await call(castPath(id))).json()) as { people: CastPerson[] }).people;
+/** The whole book read for its speaking cast first (once, about a minute), so voices can be picked before it's made. */
+export const findCast = async (id: string) => ((await (await call(`${castPath(id)}/find`, { method: "POST" })).json()) as { people: CastPerson[] }).people;
 /** One choice's sample, to play. */
 export async function voiceChoice(id: string, name: string, n: number) {
   const r = await call(`${castPath(id, name)}/${n}`);

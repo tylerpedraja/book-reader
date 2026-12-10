@@ -1,10 +1,12 @@
 // The cast picker for a desktop audiobook: every speaking character, and for each their choices of voice
 // to hear and pick from. No descriptions (they give the story away), only the voices themselves.
-import { castList, moreVoices, pickVoice, voiceChoice, type CastPerson } from "../desktop";
+import { castList, findCast, moreVoices, pickVoice, voiceChoice, type CastPerson } from "../desktop";
 import { h, icon } from "../ui";
 import { log } from "../log";
 
-export function openCast(host: HTMLElement, bookId: string, onChange?: () => void) {
+/** [start]: before the audiobook is made. The whole book is read for its cast first, and the list ends with a
+ *  button that starts it (anyone not picked gets their first voice). If everyone already has a voice it just starts. */
+export function openCast(host: HTMLElement, bookId: string, onChange?: () => void, start?: () => Promise<void>) {
   let audio: HTMLAudioElement | undefined;
   let playing: HTMLElement | undefined;
   const stop = () => {
@@ -23,22 +25,36 @@ export function openCast(host: HTMLElement, bookId: string, onChange?: () => voi
     body);
   host.append(sheet);
 
+  let shown = false;
   async function showList() {
     stop();
     backBtn.hidden = true;
-    title.textContent = "Your cast";
-    body.replaceChildren(h("p", { class: "muted" }, "Loading the cast…"));
+    title.textContent = start ? "Pick voices" : "Your cast";
+    body.replaceChildren(h("p", { class: "muted" }, start ? "Finding who speaks in the book (about a minute)…" : "Loading the cast…"));
     let people: CastPerson[];
-    try { people = await castList(bookId); }
-    catch (e) { body.replaceChildren(h("p", { class: "muted" }, (e as Error).message)); return; }
+    try { people = await (start ? findCast(bookId) : castList(bookId)); }
+    catch (e) { body.replaceChildren(h("p", { class: "muted" }, (e as Error).message), startBtn()); return; }
+    if (start && !shown && people.every((p) => p.picked >= 0)) return begin(); // everyone has a voice already
+    shown = true;
     body.replaceChildren(
-      h("p", { class: "muted small" }, people.length ? "Every speaking character so far. Tap one to change their voice." : "Nobody speaks yet. Characters appear here as the book is made."),
+      h("p", { class: "muted small" }, start
+        ? "These characters speak in the book. Tap one to hear voices and pick; anyone you skip gets their first voice."
+        : people.length ? "Every speaking character so far. Tap one to change their voice." : "Nobody speaks yet. Characters appear here as the book is made."),
       h("div", { class: "cast-list" }, people.map((p) =>
         h("button", { class: "cast-row", onclick: () => showPerson(p) },
           h("div", {}, h("div", { class: "strong" }, p.name), h("div", { class: "muted small" },
             `${p.lines.toLocaleString()} ${p.lines === 1 ? "line" : "lines"} · ${p.picked >= 0 ? `voice ${p.picked + 1}` : "no voice yet: the narrator reads them"}`)),
           icon("chevronRight")))),
+      start ? startBtn() : "",
     );
+  }
+  async function begin() {
+    body.replaceChildren(h("p", { class: "muted" }, "Starting the audiobook…"));
+    try { await start!(); close(); }
+    catch (e) { body.replaceChildren(h("p", { class: "muted" }, (e as Error).message), startBtn()); }
+  }
+  function startBtn() {
+    return start ? h("button", { class: "btn primary block", style: "margin-top:12px", onclick: () => begin() }, "Start the audiobook") : "";
   }
 
   function showPerson(p: CastPerson) {
@@ -98,6 +114,8 @@ export function openCast(host: HTMLElement, bookId: string, onChange?: () => voi
     }, "Make 3 more");
     draw();
     body.replaceChildren(h("p", { class: "muted small" }, p.choices ? "Tap to hear each voice, then pick one." : "No voice yet: make some to choose from."), list, more, note);
+    if (!p.choices) more.click(); // nothing to hear yet: make the first three
+
   }
 
   void showList();

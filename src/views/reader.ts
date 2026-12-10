@@ -2,7 +2,7 @@ import ePub, { type Rendition } from "epubjs";
 import { bookBytes, coverBlob, db, getSettings, saveSettings, type BookRec, type ListenAt } from "../db";
 import { formatUsd, totals } from "../cost";
 import { createNarrator, type Chunk, type Place } from "../narrator";
-import { bookProgress, pauseBook, sendBook, type DesktopBook } from "../desktop";
+import { bookProgress, pauseBook, sendBook, startBook, type DesktopBook } from "../desktop";
 import { log } from "../log";
 import { createDirector } from "../director";
 import { blockElements } from "../tts";
@@ -499,7 +499,8 @@ export async function readerView(root: HTMLElement, bookId: string) {
       return { section, block };
     }
 
-    /** Have the desktop make this book's audiobook (from here on first), and read aloud with it. */
+    /** Have the desktop make this book's audiobook (from here on first), and read aloud with it. It's sent
+     *  paused: the voices are picked first (openCast), and that starts it. */
     async function useDesktop(on: boolean): Promise<DesktopBook | undefined> {
       if (narrator.state() !== "idle") narrator.stop();
       let p: DesktopBook | undefined;
@@ -508,7 +509,7 @@ export async function readerView(root: HTMLElement, bookId: string) {
         const { section, block } = here();
         const list = chunks.slice(offsets[section], offsets[section + 1] ?? chunks.length);
         const k = list.findIndex((c) => c.block >= block);
-        p = await sendBook(bookRec.id, bookRec.title, chunks.map((c) => ({ text: c.text, pause: c.pause })), offsets[section] + Math.max(0, k), true);
+        p = await sendBook(bookRec.id, bookRec.title, chunks.map((c) => ({ text: c.text, pause: c.pause })), offsets[section] + Math.max(0, k), false);
       } else {
         p = await pauseBook(bookRec.id).catch(() => undefined);
       }
@@ -776,7 +777,12 @@ export async function readerView(root: HTMLElement, bookId: string) {
           sw.setAttribute("aria-checked", String(on));
           note.textContent = on ? "Sending the book to the desktop…" : "Off: read aloud with Google’s voice";
           voices.hidden = !on;
-          try { desktopNote(await listen.useDesktop(on), note); if (!on) note.textContent = "Off: read aloud with Google’s voice"; }
+          try {
+            desktopNote(await listen.useDesktop(on), note);
+            if (!on) note.textContent = "Off: read aloud with Google’s voice";
+            // voices first, then it starts
+            else { closePopover(); openCast(root, bookId, undefined, async () => { desktopNote(await startBook(bookId), note); }); }
+          }
           catch (err) { sw.setAttribute("aria-checked", String(!on)); note.textContent = (err as Error).message; }
         },
       }, h("span")));
