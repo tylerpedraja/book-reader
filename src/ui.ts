@@ -40,6 +40,7 @@ const ICONS: Record<string, string> = {
   pause: '<path d="M8 5v14M16 5v14" stroke-width="3.2"/>',
   skipBack: '<path d="M18 6l-8 6 8 6zM6 6v12"/>',
   skipFwd: '<path d="M6 6l8 6-8 6zM18 6v12"/>',
+  voices: '<circle cx="9" cy="8" r="3.2"/><path d="M3 20c0-3.3 2.7-6 6-6s6 2.7 6 6"/><path d="M16.5 5.2a3.2 3.2 0 0 1 0 5.6M18.5 14.4c1.6.9 2.5 3 2.5 5.6"/>',
   locate: '<circle cx="12" cy="12" r="3"/><path d="M12 2v4M12 18v4M2 12h4M18 12h4"/>',
   plus: '<path d="M12 5v14M5 12h14"/>',
   gear: '<circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M4.9 19.1L7 17M17 7l2.1-2.1"/>',

@@ -1,5 +1,5 @@
 import ePub, { type Rendition } from "epubjs";
-import { bookBytes, coverBlob, db, getSettings, saveSettings, type BookRec, type ListenAt } from "../db";
+import { bookBytes, coverBlob, db, getSettings, saveSettings, type BookRec, type ListenAt, type VoiceEngine } from "../db";
 import { formatUsd, totals } from "../cost";
 import { createNarrator, type Chunk, type Place } from "../narrator";
 import { bookProgress, pauseBook, sendBook, startBook, type DesktopBook } from "../desktop";
@@ -11,6 +11,7 @@ import { ensureSummaries, type Position } from "../ai";
 import { createChat } from "./chat";
 import { createSearchPanel } from "./search-panel";
 import { openCast } from "./cast";
+import { showProgress } from "./progress";
 import { flash, locate, openPeek } from "./peek";
 import { takePendingJump, setPendingJump, type Hit } from "../search";
 import { sanitizeBookDoc } from "../sanitize";
@@ -340,6 +341,7 @@ export async function readerView(root: HTMLElement, bookId: string) {
       h("button", { class: "icon-btn", "aria-label": "Next paragraph", onclick: () => narrator.skip(1) }, icon("skipFwd", 20)),
       rateBtn,
       locateBtn,
+      h("button", { class: "icon-btn", "aria-label": "Voices", onclick: () => voiceMenu() }, icon("voices", 20)),
       h("button", { class: "icon-btn", "aria-label": "Stop reading aloud", onclick: () => narrator.stop() }, icon("close", 18)),
     );
     const btn = h("button", { class: "icon-btn listen-btn", "aria-label": "Read aloud", "aria-pressed": "false", onclick: () => startHere() }, icon("headphones"));
@@ -522,6 +524,8 @@ export async function readerView(root: HTMLElement, bookId: string) {
     async function startHere() {
       if (narrator.state() !== "idle") return narrator.toggle();
       const s = await getSettings();
+      // Chatterbox, but this book's audiobook isn't made yet: pick the voices (and see the cost) first
+      if (engine() === "chatterbox" && !bookRec.desktopAudio) return voiceMenu();
       if (!s.geminiKey && !bookRec.desktopAudio) {
         toast("Add your Gemini API key in Settings.", 5000);
         return;
@@ -554,7 +558,7 @@ export async function readerView(root: HTMLElement, bookId: string) {
     onEveryPage(() => { if (current) requestAnimationFrame(() => follow(current!, lastFrac, false)); });
 
     return {
-      bar, btn, useDesktop,
+      bar, btn, useDesktop, startHere,
       stop: () => narrator.stop(),
       state: () => narrator.state(),
       /** Back from the lock screen: show the page the voice is on, in one move. */
@@ -754,38 +758,61 @@ export async function readerView(root: HTMLElement, bookId: string) {
   /* ---------- the desktop's audiobook ---------- */
   function desktopNote(p: DesktopBook | undefined, el: HTMLElement) {
     if (!p) { el.textContent = "Off: read aloud with Google’s voice"; return; }
-    // a count, not a percentage: a long book sits at "0%" for its whole first hour
-    el.textContent = p.error ? `Desktop problem: ${p.error}`
-      : p.done >= p.total ? "Made: the whole book is ready"
-      : p.running && p.done === 0 ? "Starting: renting a GPU and setting up (about 10 minutes)"
-      : `${p.running ? "Making" : "Paused"}: ${p.done.toLocaleString()} of ${p.total.toLocaleString()} paragraphs ready`;
-    log("info", `desktop book: ${el.textContent}`);
+    let said = "";
+    showProgress(bookId, el, p, (t) => { if (t !== said) log("info", `desktop book: ${(said = t)}`); });
   }
-  function desktopRow() {
-    const note = h("div", { class: "muted small" }, bookRec.desktopAudio ? "Checking the desktop…" : "Off: read aloud with Google’s voice");
-    if (bookRec.desktopAudio) bookProgress(bookId).then((p) => desktopNote(p, note), (e: Error) => (note.textContent = e.message));
-    // the voices of its characters, to hear and change
-    const voices = h("button", { class: "btn small", style: "margin-top:6px", hidden: !bookRec.desktopAudio, onclick: () => { closePopover(); openCast(root, bookId); } }, "Voices");
-    return h("div", { class: "pop-row" },
-      h("div", {}, h("div", {}, "Desktop audiobook"), note, voices),
-      h("button", {
-        class: "switch", role: "switch", "aria-label": "Make this book’s audiobook on the desktop and read aloud with it",
-        "aria-checked": String(!!bookRec.desktopAudio),
-        onclick: async (e: Event) => {
-          const sw = e.currentTarget as HTMLElement;
-          const on = !bookRec.desktopAudio;
-          sw.setAttribute("aria-checked", String(on));
-          note.textContent = on ? "Sending the book to the desktop…" : "Off: read aloud with Google’s voice";
-          voices.hidden = !on;
-          try {
-            desktopNote(await listen.useDesktop(on), note);
-            if (!on) note.textContent = "Off: read aloud with Google’s voice";
-            // voices first, then it starts
-            else { closePopover(); openCast(root, bookId, undefined, async () => { desktopNote(await startBook(bookId), note); }); }
-          }
-          catch (err) { sw.setAttribute("aria-checked", String(!on)); note.textContent = (err as Error).message; }
-        },
-      }, h("span")));
+
+  /** What reads this book aloud: its own choice, else Chatterbox once its audiobook was made, else Settings. */
+  function engine(): VoiceEngine {
+    const e = bookRec.voiceEngine ?? (bookRec.desktopAudio ? "chatterbox" : settings.voiceEngine);
+    return e === "chatterbox" && settings.desktopUrl ? "chatterbox" : "gemini";
+  }
+  const voiceMenu = () => { if (popover.hidden || popover.dataset.kind !== "voice") togglePopover("voice"); };
+
+  /** The voices menu (from the read-aloud bar, or the first play under Chatterbox): Gemini or
+   *  Chatterbox for this book, and its characters' voices. */
+  function voiceRows() {
+    const e = engine();
+    const note = h("div", { class: "muted small" });
+    const pick = (v: VoiceEngine) => async () => {
+      if (v === engine()) return;
+      bookRec.voiceEngine = v;
+      await d.put("books", { ...(await d.get("books", bookId))!, voiceEngine: v });
+      // back to Gemini: the desktop stops making this book (it keeps what it made)
+      if (v === "gemini" && bookRec.desktopAudio) await listen.useDesktop(false).catch(() => undefined);
+      popover.replaceChildren(...voiceRows());
+    };
+    const action = e === "gemini" ? ""
+      : bookRec.desktopAudio
+        ? h("button", { class: "btn small", onclick: () => { closePopover(); openCast(root, bookId); } }, "Character voices")
+        : h("button", {
+          class: "btn small primary",
+          onclick: async (ev: Event) => {
+            const b = ev.currentTarget as HTMLButtonElement;
+            b.disabled = true;
+            note.textContent = "Sending the book to the desktop…";
+            try {
+              await listen.useDesktop(true);
+              closePopover();
+              // voices first; starting the audiobook starts reading too
+              openCast(root, bookId, undefined, async () => { await startBook(bookId); void listen.startHere(); });
+            } catch (err) { b.disabled = false; note.textContent = (err as Error).message; }
+          },
+        }, "Pick voices");
+    if (e === "gemini") note.textContent = "Google’s voice, made as you listen.";
+    else if (!bookRec.desktopAudio) note.textContent = "The desktop makes this book’s audiobook, a voice for each character: about $2–6. Pick the voices first.";
+    else showProgress(bookId, note);
+    return [
+      h("div", { class: "pop-row" },
+        h("span", {}, "This book"),
+        h("div", { class: "segmented", role: "group", "aria-label": "Read this book with" },
+          ([["gemini", "Gemini"], ["chatterbox", "Chatterbox"]] as const).map(([v, label]) =>
+            h("button", { "aria-pressed": String(e === v), disabled: v === "chatterbox" && !settings.desktopUrl, onclick: pick(v) }, label)),
+        ),
+      ),
+      h("div", { class: "pop-row voice-row" }, note, action),
+      settings.desktopUrl ? "" : h("div", { class: "muted small pop-note" }, "Chatterbox needs your desktop: set it up in Settings."),
+    ];
   }
 
   /* ---------- Aa and contents ---------- */
@@ -795,12 +822,13 @@ export async function readerView(root: HTMLElement, bookId: string) {
     tocBtn.setAttribute("aria-expanded", "false");
   }
 
-  function togglePopover(kind: "aa" | "toc") {
+  function togglePopover(kind: "aa" | "toc" | "voice") {
     if (!popover.hidden && popover.dataset.kind === kind) return closePopover();
     popover.dataset.kind = kind;
     aaBtn.setAttribute("aria-expanded", String(kind === "aa"));
     tocBtn.setAttribute("aria-expanded", String(kind === "toc"));
-    if (kind === "aa") {
+    if (kind === "voice") popover.replaceChildren(...voiceRows());
+    else if (kind === "aa") {
       const setSize = async (delta: number) => {
         const s = await getSettings();
         const size = Math.min(180, Math.max(70, s.fontSize + delta));
@@ -843,7 +871,6 @@ export async function readerView(root: HTMLElement, bookId: string) {
               }, label)),
           ),
         ),
-        settings.desktopUrl ? desktopRow() : "",
         h("div", { class: "pop-row" },
           h("div", {}, h("div", {}, "Book’s own fonts"), h("div", { class: "muted small" }, "Off: every book looks the same")),
           h("button", {

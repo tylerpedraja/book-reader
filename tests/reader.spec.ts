@@ -160,8 +160,21 @@ test("find a word in this book and all books, then jump to it", async ({ page })
   await expect(hit.locator("mark")).toHaveText(/silas crane/i);
   await expect(hit).toContainText("ahead of you"); // chapter 3, reader is in chapter 1
 
+  // All books: a card per book with the name in it, how often, and where it first appears...
   await page.getByRole("button", { name: "All books" }).click();
-  await expect(page.locator(".find-group").filter({ hasText: "Hostile Test Book" })).toHaveCount(1);
+  const card = page.locator(".find-book").filter({ hasText: "Hostile Test Book" });
+  await expect(card).toHaveCount(1);
+  await expect(card.locator(".find-book-count")).toHaveText(/^\d+ match(es)?$/);
+  await expect(card.locator("mark").first()).toHaveText(/silas crane/i);
+  await expect(page.locator(".find-hit")).toHaveCount(0);
+  // ...opening one lists that book's places, and Back goes to the cards again
+  const n = Number((await card.locator(".find-book-count").textContent())!.split(" ")[0]);
+  await card.click();
+  await expect(page.locator(".find-hit")).toHaveCount(n);
+  await expect(page.locator(".find-summary")).toContainText("Hostile Test Book");
+  await page.locator(".find-back").click();
+  await expect(card).toBeVisible();
+  await expect(page.locator(".find-hit")).toHaveCount(0);
   await page.getByRole("button", { name: "This book" }).click();
 
   // A result opens in a temporary copy; your own place doesn't move.
@@ -707,14 +720,17 @@ test("desktop audiobook: sends the book from here, streams paragraphs as they're
   let asks = 0;
   let cast = { name: "Maren Holt", lines: 12, choices: 0, picked: -1 };
   const picks: number[] = [];
-  let starts = 0;
+  let starts = 0, finds = 0;
   await page.route("https://desktop.test/**", async (route) => {
     const r = route.request();
     headers.push(r.headers());
     const url = new URL(r.url());
-    const progress = { id: "x", title: "t", total: 40, done: 3, readyFrom: 0, aheadCount: 3, running: true };
+    // what it's doing now: voicing paragraphs, 6 of the 8 in hand done
+    const progress = { id: "x", title: "t", total: 40, done: 3, readyFrom: 0, aheadCount: 3, running: true,
+      stage: { step: "voice", done: 6, total: 8, since: Date.now() } };
     if (r.method() === "PUT") { sent.push(JSON.parse(r.postData()!)); return route.fulfill({ json: progress }); }
     // the cast picker (before starting, the whole book is read for its cast)
+    if (url.pathname.endsWith("/cast/find")) finds++;
     if (url.pathname.endsWith("/cast") || url.pathname.endsWith("/cast/find")) return route.fulfill({ json: { people: [cast] } });
     if (url.pathname.endsWith("/start")) { starts++; return route.fulfill({ json: progress }); }
     if (url.pathname.endsWith("/more")) { cast = { ...cast, choices: cast.choices + 3 }; return route.fulfill({ json: { person: cast } }); }
@@ -737,16 +753,21 @@ test("desktop audiobook: sends the book from here, streams paragraphs as they're
   await page.goto("/");
   await page.evaluate(async () => {
     const { saveSettings } = await import("/src/db.ts");
-    await saveSettings({ geminiKey: "AIza-secret-key", desktopUrl: "https://desktop.test", desktopToken: "desk-code" });
+    await saveSettings({ geminiKey: "AIza-secret-key", desktopUrl: "https://desktop.test", desktopToken: "desk-code", voiceEngine: "chatterbox" });
   });
   await addSample(page);
   // ask again quickly when a part isn't ready (after the page has loaded for good)
   await page.evaluate(async () => (await import("/src/narrator.ts")).setDesktopWait(200));
   const frame = await openBook(page);
-  await page.getByRole("button", { name: "Text size and theme" }).click();
-  await page.getByRole("switch", { name: /audiobook on the desktop/ }).click();
+  // Chatterbox is the voice in Settings: the first play asks first (the cost), nothing is sent yet
+  await page.getByRole("button", { name: "Read aloud" }).click();
+  await expect(page.getByText(/about \$2–6/)).toBeVisible();
+  expect(sent).toHaveLength(0);
+  await expect(page.getByRole("group", { name: "Read this book with" }).getByRole("button", { name: "Chatterbox" })).toHaveAttribute("aria-pressed", "true");
+  await page.getByRole("button", { name: "Pick voices" }).click();
   // sent paused; voices are picked first, then it starts
-  await expect(page.getByText("Pick voices")).toBeVisible();
+  await expect(page.getByRole("dialog", { name: "Voices" }).getByText("Pick voices")).toBeVisible();
+  await expect.poll(() => sent.length).toBe(1);
   expect(sent[0].run).toBe(false);
   expect(sent[0].startAt).toBe(0);
   expect(sent[0].chunks[0].text).toContain("The Keeper");
@@ -763,22 +784,27 @@ test("desktop audiobook: sends the book from here, streams paragraphs as they're
   expect(picks).toEqual([1]);
   await page.getByRole("button", { name: "Make 3 more" }).click();
   await expect(page.getByRole("button", { name: "Play voice 6" })).toBeVisible();
+  // back: the list at once, with the pick, without reading the book for its cast again
   await page.getByRole("button", { name: "Back to the cast" }).click();
   await expect(page.getByRole("button", { name: /voice 2/ })).toBeVisible();
+  expect(finds).toBe(1);
+  // starting the audiobook starts reading too
   await page.getByRole("button", { name: "Start the audiobook" }).click();
-  await expect(page.getByText("Pick voices")).toBeHidden();
+  await expect(page.getByRole("dialog", { name: "Voices" })).toHaveCount(0);
   expect(starts).toBe(1);
-  // the Voices button opens the same cast later
-  await page.getByRole("button", { name: "Text size and theme" }).click();
-  await expect(page.getByText(/Making: [\d,]+ of [\d,]+ paragraphs ready|Starting: renting a GPU/)).toBeVisible();
-  await page.getByRole("button", { name: "Voices" }).click();
-  await expect(page.getByText("Your cast")).toBeVisible();
-  await page.getByRole("button", { name: "Close" }).click();
-
-  await page.getByRole("button", { name: "Read aloud" }).click();
   await expect(page.getByText(/desktop is still making this part/)).toBeVisible();
   await expect(frame.locator(".tts-current")).toHaveText("The Keeper", { timeout: 10_000 });
   await expect(frame.locator(".tts-current")).toContainText("Maren Holt", { timeout: 10_000 });
+  // the voices button on the read-aloud bar: the audiobook's progress, and the same cast later
+  await page.locator(".listen-bar").getByRole("button", { name: "Voices" }).click();
+  await expect(page.getByText(/Making: 3 of 40 paragraphs ready \(7%\)/)).toBeVisible();
+  // the step it's on, with its own bar
+  await expect(page.getByRole("progressbar", { name: "Generating performance audio" })).toHaveAttribute("aria-valuenow", "75");
+  await page.getByRole("button", { name: "Character voices" }).click();
+  await expect(page.getByText("Your cast")).toBeVisible();
+  // back, on the list, goes back to the book
+  await page.getByRole("button", { name: "Back to the book" }).click();
+  await expect(page.getByRole("dialog", { name: "Voices" })).toHaveCount(0);
   await page.getByRole("button", { name: "Stop reading aloud" }).click();
   expect(google).toBe(0);
   expect(headers.every((h) => h["x-desktop-token"] === "desk-code" && !("x-goog-api-key" in h))).toBe(true);

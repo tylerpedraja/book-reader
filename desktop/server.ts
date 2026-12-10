@@ -103,12 +103,19 @@ const clipFile = (b: Book, i: number) => path.join(dirOf(b.id), "clips", `${i}.m
 const isDone = (b: Book, i: number) => fs.existsSync(clipFile(b, i));
 /** The order paragraphs are made in: from the reader's place to the end, then the start. */
 const order = (b: Book) => [...Array(b.chunks.length).keys()].map((k) => (k + b.startAt) % b.chunks.length);
+/** What the desktop is doing for a book right now, for the phone's progress bar (not saved): reading the book
+ *  for its characters, renting a GPU, working out how each line is performed, or making the audio. done/total
+ *  count paragraphs in the stretch being worked on; since is when the step began (for the ones with no count). */
+interface Stage { step: "cast" | "gpu" | "direct" | "voice"; done: number; total: number; since: number }
+const stages = new Map<string, Stage>();
+const setStage = (b: Book, step: Stage["step"], total = 0) => stages.set(b.id, { step, done: 0, total, since: Date.now() });
+const stageDone = (b: Book, done: number) => { const st = stages.get(b.id); if (st) st.done = done; };
 function progress(b: Book) {
   const done = b.chunks.reduce((n, _, i) => n + (isDone(b, i) ? 1 : 0), 0);
   // how far it has made, without a gap, from where the reader is
   let ahead = 0;
   for (const i of order(b)) { if (!isDone(b, i)) break; ahead++; }
-  return { id: b.id, title: b.title, stamp: RENDER_STAMP, total: b.chunks.length, done, readyFrom: b.startAt, readyTo: (b.startAt + ahead) % Math.max(1, b.chunks.length), aheadCount: ahead, running: b.running, error: b.error, note: b.note };
+  return { id: b.id, title: b.title, stamp: RENDER_STAMP, total: b.chunks.length, done, readyFrom: b.startAt, readyTo: (b.startAt + ahead) % Math.max(1, b.chunks.length), aheadCount: ahead, running: b.running, error: b.error, note: b.note, stage: b.running || stages.get(b.id)?.step === "cast" ? stages.get(b.id) : undefined };
 }
 
 /* ---------- where the GPU work runs: a rented RunPod pod, started and deleted per run ---------- */
@@ -213,7 +220,11 @@ async function castBook(b: Book) {
   if (b.castFound || !geminiApiKey()) return;
   const text = b.chunks.map((c) => c.text).join("\n\n").slice(0, 3_500_000);
   log(`${b.title}: reading the whole book for its cast`);
-  const j = JSON.parse(await speechChat(b)(CAST_ALL, `Book: ${b.title}\n\n<book>\n${text}\n</book>`, 16000, CAST_ALL_SCHEMA)) as
+  setStage(b, "cast");
+  let reply: string;
+  try { reply = await speechChat(b)(CAST_ALL, `Book: ${b.title}\n\n<book>\n${text}\n</book>`, 16000, CAST_ALL_SCHEMA); }
+  finally { if (stages.get(b.id)?.step === "cast") stages.delete(b.id); }
+  const j = JSON.parse(reply) as
     { people?: { name: string; aliases?: string[]; lines?: number; voice?: string }[] };
   const cast = readJson<Cast>(castFile(b), { people: [], aliases: {} });
   b.castLines ??= {};
@@ -246,8 +257,11 @@ async function direct(b: Book, list: number[], stop: () => boolean) {
   const cast = readJson<Cast>(castFile(b), { people: [], aliases: {} });
   const todo = list.filter((i) => !dirs[i]);
   if (!todo.length) return;
+  if (!podReady) setStage(b, "gpu");
   await startLlama();
+  setStage(b, "direct", todo.length);
   for (let k = 0; k < todo.length && !stop();) {
+    stageDone(b, k);
     const batch: number[] = [];
     let chars = 0;
     while (k < todo.length && (batch.length === 0 || chars + b.chunks[todo[k]].text.length <= 1200) && (batch.length === 0 || todo[k] === batch[batch.length - 1] + 1)) {
@@ -511,8 +525,10 @@ async function voice(b: Book, list: number[], stop: () => boolean) {
   const cast = readJson<Cast>(castFile(b), { people: [], aliases: {} });
   const todo = list.filter((i) => !isDone(b, i) && dirs[i]);
   if (!todo.length) return;
+  if (!podReady) setStage(b, "gpu");
   await startWorker();
   await ensureVoices(b, cast, todo.flatMap((i) => dirs[i]));
+  setStage(b, "voice", todo.length);
   fs.mkdirSync(path.join(dirOf(b.id), "clips"), { recursive: true });
   const refOf = (s: Stretch) => {
     const c = s.speaker === "narrator" ? undefined : who(cast, s.speaker);
@@ -520,6 +536,7 @@ async function voice(b: Book, list: number[], stop: () => boolean) {
     return f && fs.existsSync(f) ? f : cfg.narratorVoice;
   };
   for (let k = 0; k < todo.length && !stop();) {
+    stageDone(b, k);
     const group: number[] = [];
     let stretches = 0;
     while (k < todo.length && (group.length === 0 || stretches + dirs[todo[k]].length <= 14)) { stretches += dirs[todo[k]].length; group.push(todo[k++]); }
@@ -615,10 +632,12 @@ async function work() {
         if (stop()) continue;
         log(`${b.title}: voicing them`);
         await voice(b, window, stop);
+        stages.delete(b.id);
         b.error = undefined;
         failures.delete(b.id);
       } catch (e) {
         log("work failed:", e);
+        stages.delete(b.id);
         b.error = e instanceof Error ? e.message : String(e);
         await stopWorker();
         await releasePod(b);

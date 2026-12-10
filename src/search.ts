@@ -22,18 +22,23 @@ function trimContext(s: string, side: "before" | "after") {
   return side === "before" ? "…" + s.slice(s.indexOf(" ") + 1) : s.slice(0, s.lastIndexOf(" ")) + "…";
 }
 
+/** One book's share of an all-books search: how often the term appears, and its first place. */
+export interface BookHits { book: BookRec; count: number; first: Hit }
+
 /** Case-insensitive search of the saved chapter text. bookIds = null searches every book. */
 export async function searchBooks(term: string, bookIds: string[] | null, limit = 300) {
   const q = term.trim().replace(/\s+/g, " ").toLowerCase();
   const hits: Hit[] = [];
+  const byBook: BookHits[] = [];
   let total = 0;
-  if (q.length < 2) return { hits, total };
+  if (q.length < 2) return { hits, total, byBook };
   const d = await db();
   const books = new Map<string, BookRec>((await d.getAll("books")).map((b) => [b.id, b]));
   const ids = bookIds ?? [...books.keys()];
   for (const id of ids) {
     const book = books.get(id);
     if (!book) continue;
+    let mine: BookHits | undefined;
     const chapters = (await d.getAllFromIndex("chapters", "byBook", id)).sort((a, b) => a.index - b.index);
     for (const c of chapters) {
       const text = c.text.replace(/\s+/g, " ");
@@ -42,26 +47,27 @@ export async function searchBooks(term: string, bookIds: string[] | null, limit 
       let n = 0;
       while (at !== -1) {
         total++;
-        if (hits.length < limit) {
-          hits.push({
-            bookId: id,
-            bookTitle: book.title,
-            chapterIndex: c.index,
-            chapterTitle: c.title,
-            chapterOrder: c.order,
-            n,
-            before: trimContext(text.slice(Math.max(0, at - CONTEXT), at), "before"),
-            match: text.slice(at, at + q.length),
-            after: trimContext(text.slice(at + q.length, at + q.length + CONTEXT), "after"),
-            ahead: c.index > (book.chapterIndex ?? -1),
-          });
-        }
+        const hit = (): Hit => ({
+          bookId: id,
+          bookTitle: book.title,
+          chapterIndex: c.index,
+          chapterTitle: c.title,
+          chapterOrder: c.order,
+          n,
+          before: trimContext(text.slice(Math.max(0, at - CONTEXT), at), "before"),
+          match: text.slice(at, at + q.length),
+          after: trimContext(text.slice(at + q.length, at + q.length + CONTEXT), "after"),
+          ahead: c.index > (book.chapterIndex ?? -1),
+        });
+        if (mine) mine.count++;
+        else byBook.push(mine = { book, count: 1, first: hit() });
+        if (hits.length < limit) hits.push(hit());
         n++;
         at = lower.indexOf(q, at + q.length);
       }
     }
   }
-  return { hits, total };
+  return { hits, total, byBook };
 }
 
 /** A jump waiting for a book to open (search result in another book). */

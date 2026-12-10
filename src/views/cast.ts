@@ -1,6 +1,7 @@
 // The cast picker for a desktop audiobook: every speaking character, and for each their choices of voice
 // to hear and pick from. No descriptions (they give the story away), only the voices themselves.
-import { castList, findCast, moreVoices, pickVoice, voiceChoice, type CastPerson } from "../desktop";
+import { bookProgress, castList, findCast, moreVoices, pickVoice, voiceChoice, type CastPerson } from "../desktop";
+import { stageBar, stageOf } from "./progress";
 import { h, icon } from "../ui";
 import { log } from "../log";
 
@@ -19,29 +20,49 @@ export function openCast(host: HTMLElement, bookId: string, onChange?: () => voi
   const close = () => { stop(); sheet.remove(); };
   const body = h("div", { class: "cast-body" });
   const title = h("div", { class: "cast-title" });
-  const backBtn = h("button", { class: "icon-btn", "aria-label": "Back to the cast", hidden: true, onclick: () => showList() }, icon("back"));
+  // back: from a character, the list as it was (with any new pick, without reading the book for its cast
+  // again); from the list, the book
+  let onPerson = false;
+  const backBtn = h("button", { class: "icon-btn", "aria-label": "Back to the book", onclick: () => (onPerson ? showList(true) : close()) }, icon("back"));
   const sheet = h("div", { class: "cast-sheet", role: "dialog", "aria-modal": "true", "aria-label": "Voices" },
     h("div", { class: "cast-bar" }, backBtn, title, h("button", { class: "icon-btn", "aria-label": "Close", onclick: close }, icon("close"))),
     body);
   host.append(sheet);
 
   let shown = false;
-  async function showList() {
+  let people: CastPerson[] | undefined;
+  /** While the book is read for its cast (about a minute): what the desktop is doing, and how far. */
+  function watchFinding(el: HTMLElement) {
+    const since = Date.now();
+    const tick = async () => {
+      if (!el.isConnected) return;
+      const p = await bookProgress(bookId).catch(() => undefined);
+      const st = p && stageOf(p);
+      el.replaceChildren(st ? stageBar(st.label, st.frac) : stageBar("Getting characters", Math.min(0.95, (Date.now() - since) / 60_000)));
+      setTimeout(tick, 2000);
+    };
+    void tick();
+  }
+  async function showList(again = false) {
     stop();
-    backBtn.hidden = true;
+    onPerson = false;
+    backBtn.setAttribute("aria-label", "Back to the book");
     title.textContent = start ? "Pick voices" : "Your cast";
-    body.replaceChildren(h("p", { class: "muted" }, start ? "Finding who speaks in the book (about a minute)…" : "Loading the cast…"));
-    let people: CastPerson[];
-    try { people = await (start ? findCast(bookId) : castList(bookId)); }
-    catch (e) { body.replaceChildren(h("p", { class: "muted" }, (e as Error).message), startBtn()); return; }
+    if (!again || !people) {
+      const wait = h("div", { class: "cast-wait" });
+      body.replaceChildren(h("p", { class: "muted" }, start ? "Finding who speaks in the book (about a minute)…" : "Loading the cast…"), wait);
+      if (start) watchFinding(wait);
+      try { people = await (start ? findCast(bookId) : castList(bookId)); }
+      catch (e) { body.replaceChildren(h("p", { class: "muted" }, (e as Error).message), startBtn()); return; }
+    }
     if (start && !shown && people.every((p) => p.picked >= 0)) return begin(); // everyone has a voice already
     shown = true;
     body.replaceChildren(
       h("p", { class: "muted small" }, start
         ? "These characters speak in the book. Tap one to hear voices and pick; anyone you skip gets their first voice."
         : people.length ? "Every speaking character so far. Tap one to change their voice." : "Nobody speaks yet. Characters appear here as the book is made."),
-      h("div", { class: "cast-list" }, people.map((p) =>
-        h("button", { class: "cast-row", onclick: () => showPerson(p) },
+      h("div", { class: "cast-list" }, people.map((p, k) =>
+        h("button", { class: "cast-row", onclick: () => showPerson(p, (q) => { people![k] = q; }) },
           h("div", {}, h("div", { class: "strong" }, p.name), h("div", { class: "muted small" },
             `${p.lines.toLocaleString()} ${p.lines === 1 ? "line" : "lines"} · ${p.picked >= 0 ? `voice ${p.picked + 1}` : "no voice yet: the narrator reads them"}`)),
           icon("chevronRight")))),
@@ -57,9 +78,10 @@ export function openCast(host: HTMLElement, bookId: string, onChange?: () => voi
     return start ? h("button", { class: "btn primary block", style: "margin-top:12px", onclick: () => begin() }, "Start the audiobook") : "";
   }
 
-  function showPerson(p: CastPerson) {
+  function showPerson(p: CastPerson, update: (p: CastPerson) => void) {
     stop();
-    backBtn.hidden = false;
+    onPerson = true;
+    backBtn.setAttribute("aria-label", "Back to the cast");
     title.textContent = p.name;
     const note = h("p", { class: "muted small" });
     const list = h("div", { class: "cast-list" });
@@ -90,6 +112,7 @@ export function openCast(host: HTMLElement, bookId: string, onChange?: () => voi
                 try {
                   const r = await pickVoice(bookId, p.name, n);
                   p = r.person;
+                  update(p);
                   note.textContent = r.redo ? `${r.redo.toLocaleString()} paragraphs with ${p.name} are being made again in this voice.` : "";
                   log("info", `cast: ${p.name} → voice ${n + 1} (${r.redo} to redo)`);
                   draw();
@@ -106,6 +129,7 @@ export function openCast(host: HTMLElement, bookId: string, onChange?: () => voi
         try {
           const r = await moreVoices(bookId, p.name);
           p = r.person;
+          update(p);
           note.textContent = r.note ?? "";
           draw();
         } catch (err) { note.textContent = (err as Error).message; }

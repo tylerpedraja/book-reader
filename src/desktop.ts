@@ -7,7 +7,11 @@ import { log } from "./log";
 export interface DesktopBook {
   id: string; title: string; stamp?: string; total: number; done: number;
   readyFrom: number; aheadCount: number; running: boolean; error?: string;
+  stage?: DesktopStage; // the step it's on now
 }
+/** What the desktop is doing for a book: reading it for its characters, renting a GPU, working out how each line
+ *  is performed, or making the audio. done/total: paragraphs of the stretch in hand; since: when the step began. */
+export interface DesktopStage { step: "cast" | "gpu" | "direct" | "voice"; done: number; total: number; since: number }
 
 export class DesktopError extends Error {
   constructor(message: string) { super(message); this.name = "DesktopError"; }
