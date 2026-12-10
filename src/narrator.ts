@@ -5,6 +5,7 @@ import { db, getSettings, type BookRec } from "./db";
 import { BLOCK, blockElements, blockText, clips, hash, savedClip, silence, splitForSpeech, StoppedError, tightWav, type Clip, type Speech } from "./tts";
 import type { Director } from "./director";
 import { bookProgress, desktopClip } from "./desktop";
+import { log } from "./log";
 
 export interface Chunk {
   section: number; // spine index
@@ -34,6 +35,9 @@ export function paragraphPause(before: string | undefined, after: string) {
 
 export type NarratorState = "idle" | "loading" | "playing" | "paused";
 
+/** Exactly where the voice is: the piece playing, and how many seconds into its words. */
+export interface Place { section: number; block: number; i: number; t: number }
+
 export interface NarratorOpts {
   book: Book;
   bookRec: BookRec;
@@ -43,6 +47,7 @@ export interface NarratorOpts {
   onState(s: NarratorState): void;
   onError(message: string): void;
   onWaiting?(waiting: boolean): void;    // the desktop hasn't made the next part yet
+  onPlace?(p: Place): void;              // where the voice is, as it goes (to carry on from later)
   beforeSpend?(usd: number): Promise<boolean>;
   director: Director;      // directions per sentence, for expressive reading
 }
@@ -159,6 +164,8 @@ export function createNarrator(o: NarratorOpts) {
   let inPause = false;   // the audio element is playing a stretch of quiet, not words
   let lead = 0;          // seconds of quiet at the start of the clip playing (the pause before it)
   let lastQueued: Chunk | undefined;
+  let seekTo = 0;        // carrying on mid-piece: start this many seconds into the first one's words
+  let lastSection = -1;  // for the log: when the voice moves into another section
 
   async function take(): Promise<Chunk | null> {
     while (cursor.section < sectionCount) {
@@ -234,14 +241,17 @@ export function createNarrator(o: NarratorOpts) {
     if (!queue.length) await fill(g);
     if (g !== gen) return;
     const e = queue[0];
-    if (!e) return stop(); // end of the book
+    if (!e) { log("info", "read aloud: end of the book"); return stop(); } // end of the book
     setState("loading");
     let c: Clip;
     try {
       c = await e.clip;
     } catch (err) {
       if (g !== gen) return;
-      if (!(err instanceof StoppedError)) o.onError(err instanceof Error ? err.message : String(err));
+      if (!(err instanceof StoppedError)) {
+        log("warn", `read aloud: stopped at section ${e.chunk.section} paragraph ${e.chunk.block}:`, err);
+        o.onError(err instanceof Error ? err.message : String(err));
+      }
       return stop();
     }
     if (g !== gen) return;
@@ -264,7 +274,19 @@ export function createNarrator(o: NarratorOpts) {
     inPause = false;
     setSrc(c.bytes, c.type);
     audio.playbackRate = o.rate;
+    if (seekTo > 0) {
+      // a couple of seconds back, so the sentence it stopped in starts again
+      const t = Math.max(0, seekTo - 2), at = lead;
+      seekTo = 0;
+      const go = () => { try { audio.currentTime = at + t; } catch { /* plays from the start */ } };
+      if (audio.readyState >= 1) go(); else audio.addEventListener("loadedmetadata", go, { once: true });
+    }
+    if (e.chunk.section !== lastSection) {
+      if (lastSection >= 0) log("info", `read aloud: on into section ${e.chunk.section} (from ${lastSection})`);
+      lastSection = e.chunk.section;
+    }
     o.onChunk(e.chunk);
+    o.onPlace?.({ section: e.chunk.section, block: e.chunk.block, i: e.chunk.i, t: 0 });
     try {
       await audio.play();
       if (g === gen) setState("playing");
@@ -288,23 +310,31 @@ export function createNarrator(o: NarratorOpts) {
   });
   audio.addEventListener("timeupdate", () => {
     const e = queue[0];
-    if (e && !inPause && audio.duration > lead) o.onProgress(e.chunk, Math.min(1, Math.max(0, audio.currentTime - lead) / (audio.duration - lead)));
+    if (e && !inPause && audio.duration > lead) {
+      o.onProgress(e.chunk, Math.min(1, Math.max(0, audio.currentTime - lead) / (audio.duration - lead)));
+      o.onPlace?.({ section: e.chunk.section, block: e.chunk.block, i: e.chunk.i, t: Math.max(0, audio.currentTime - lead) });
+    }
   });
   audio.addEventListener("pause", () => { if (state === "playing" && !audio.ended) setState("paused"); });
   audio.addEventListener("play", () => { if (state === "paused") setState("playing"); });
 
-  /** Start reading at a paragraph (and keep going to the end of the book). */
-  async function start(section: number, block: number) {
+  /** Start reading at a paragraph (and keep going to the end of the book); with [from], carry on
+   *  exactly where the voice stopped in it (a piece of the paragraph and seconds into it). */
+  async function start(section: number, block: number, from?: { i: number; t: number }) {
     const g = ++gen;
     firstGroup = true;
     audio.pause();
     queue = [];
     lastQueued = undefined;
     inPause = false;
+    seekTo = 0;
     const list = await chunksOf(section);
     if (g !== gen) return;
-    const i = list.findIndex((c) => c.block >= block);
+    let i = list.findIndex((c) => c.block >= block);
+    if (from && list[from.i]?.block === block) { i = from.i; seekTo = from.t; }
     cursor = { section, i: i < 0 ? list.length : i };
+    lastSection = section;
+    log("info", `read aloud: start at section ${section} paragraph ${block}${seekTo ? ` piece ${i}, ${Math.round(seekTo)}s in` : ""}`);
     setState("loading");
     await playHead(g);
   }
@@ -314,6 +344,7 @@ export function createNarrator(o: NarratorOpts) {
     queue = [];
     lastQueued = undefined;
     inPause = false;
+    seekTo = 0;
     audio.pause();
     audio.removeAttribute("src");
     audio.load();

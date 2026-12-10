@@ -54,7 +54,8 @@ export function hash(s: string) {
 export interface Clip { bytes: ArrayBuffer; type: string; cached: boolean }
 
 // Keyed by the words (and how they're read), not where they are: the same text read twice is made once.
-export const clipKey = (bookId: string, voice: string, text: string) => `${bookId}|${voice}|${hash(text)}`;
+// "cut2": cut at every sentence (clips cut the older way were often a sentence off, so they're made again)
+export const clipKey = (bookId: string, voice: string, text: string) => `${bookId}|${voice}|cut2|${hash(text)}`;
 
 /** A passage to read: its text, and for expressive reading its stretches with a direction each. */
 export interface Speech { text: string; sentences?: string[]; styles?: string[] }
@@ -106,7 +107,10 @@ export async function clips(book: BookRec, speeches: Speech[], beforeSpend?: (us
   const sentences = todo.flatMap((i) => plans[i].sentences);
   const styles = todo.flatMap((i) => plans[i].styles);
   const bytes = await synthesizeGemini(sentences, styles, geminiVoice(s.ttsVoice), s.ttsGeminiModel);
-  const parts = todo.length === 1 ? [bytes] : splitWav(bytes, todo.map((i) => speeches[i].text.length), todo.map((i) => plans[i].sentences.map((t) => t.length)));
+  // every sentence is a landmark for the cut, not just each stretch that was sent (steady reading
+  // sends whole paragraphs): on Google's real recordings that took the paragraph cuts more than
+  // half a second out from about 4 in 10 to about 1 in 10
+  const parts = todo.length === 1 ? [bytes] : splitWav(bytes, todo.map((i) => speeches[i].text.length), todo.map((i) => plans[i].sentences.flatMap(everySentence).map((t) => t.length)));
   if (!parts) throw new GeminiError(200, "the audio couldn't be divided into paragraphs");
 
   const inputTokens = Math.ceil((chars + styles.join(" ").length) / 4);
@@ -236,10 +240,10 @@ function alignCuts(units: { chars: number; last: boolean }[], gaps: [number, num
           if (dur > expect * 2.5 + 150) break;
           if (best[v][q] === INF || dur < expect * 0.35) continue;
           // off from its share of the words (scaled, so long and short sentences count alike); a
-          // reward for ending in a long pause, but any pause of 0.4 s or more counts the same (so a
+          // reward for ending in a long pause, but any pause of 0.6 s or more counts the same (so a
           // dramatic pause inside a sentence doesn't pull the ending to it); and sentences are
           // only run together when there's no other way (the voice nearly always stops after one)
-          const cost = best[v][q] + ((dur - expect) ** 2) / (expect + 80) - 5 * Math.min(len[p], 40) + 100 * (u - 1 - v);
+          const cost = best[v][q] + ((dur - expect) ** 2) / (expect + 80) - 5 * Math.min(len[p], 60) + 100 * (u - 1 - v);
           if (cost < best[u][p]) { best[u][p] = cost; from[u][p] = q; fromU[u][p] = v; }
         }
       }
@@ -422,6 +426,15 @@ async function trimSavedAudio() {
 }
 
 /* ---------- sentences ---------- */
+
+/** Every sentence of a passage, however short ("Room four."): the landmarks for cutting a recording. */
+export function everySentence(text: string): string[] {
+  const Seg = (Intl as unknown as { Segmenter?: new (l: string, o: { granularity: string }) => { segment(t: string): Iterable<{ segment: string }> } }).Segmenter;
+  const parts = Seg ? Array.from(new Seg("en", { granularity: "sentence" }).segment(text), (s) => s.segment.trim())
+    : text.match(/[^.!?…]+(?:[.!?…]+["”’)\]]*\s*|$)/g)?.map((s) => s.trim()) ?? [text];
+  const out = parts.filter(Boolean);
+  return out.length ? out : [text];
+}
 
 /** A passage split into sentences (very short pieces join the one before). */
 export function sentencesOf(text: string): string[] {

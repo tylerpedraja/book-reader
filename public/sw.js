@@ -23,11 +23,15 @@ self.addEventListener("fetch", (e) => {
     e.respondWith(
       fetch(req)
         .then((res) => {
-          const copy = res.clone();
-          caches.open(CACHE).then((c) => c.put(req, copy));
+          // one copy of the app for every address it's opened at, always the newest: offline, an
+          // address last opened weeks ago mustn't bring back that old version of the app
+          if (res.ok) {
+            const copy = res.clone();
+            caches.open(CACHE).then((c) => c.put("./", copy));
+          }
           return res;
         })
-        .catch(() => caches.match(req).then((r) => r || caches.match("./"))),
+        .catch(() => caches.match("./")),
     );
     return;
   }

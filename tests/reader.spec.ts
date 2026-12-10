@@ -1,4 +1,5 @@
 import { test, expect, type Page } from "@playwright/test";
+import fs from "node:fs";
 import path from "node:path";
 
 const SAMPLE = path.resolve("samples", "lighthouse.epub");
@@ -601,6 +602,14 @@ test("read aloud: plays paragraph by paragraph, follows along, and keeps the aud
   await page.keyboard.press("ArrowRight");
   await expect(bar.getByRole("button", { name: "Back to the voice" })).toBeVisible();
   await expect(frame.locator(".tts-current")).not.toHaveText(lit!, { timeout: 15_000 });
+  // ...and the place kept in the book is the voice's, not the page you turned to
+  const shown = await page.locator(".pos-label").getAttribute("data-cfi");
+  await page.waitForTimeout(1000);
+  const kept = await page.evaluate(async () => {
+    const { db } = await import("/src/db.ts");
+    return (await (await db()).getAll("books"))[0].cfi as string;
+  });
+  expect(kept).not.toBe(shown);
   await bar.getByRole("button", { name: "Back to the voice" }).click();
   await bar.getByRole("button", { name: "Reading speed" }).click();
   await expect(bar.getByRole("button", { name: "Reading speed" })).toHaveText("1.15×");
@@ -611,7 +620,15 @@ test("read aloud: plays paragraph by paragraph, follows along, and keeps the aud
 
   // nothing is ever made twice: played and made-ahead paragraphs come from the phone
   const before = asked.length;
+  // play again on the same page: it carries on where it stopped, not from the top of the page...
   await page.getByRole("button", { name: "Read aloud" }).click();
+  await expect(frame.locator(".tts-current")).toHaveCount(1, { timeout: 10_000 });
+  await expect(frame.locator(".tts-current")).not.toHaveText("The Keeper");
+  // ...and going back paragraph by paragraph replays them from the phone's copy
+  for (let n = 0; n < 20 && (await frame.locator(".tts-current").textContent().catch(() => "")) !== "The Keeper"; n++) {
+    await bar.getByRole("button", { name: "Previous paragraph" }).click();
+    await page.waitForTimeout(150);
+  }
   await expect(frame.locator(".tts-current")).toHaveText("The Keeper", { timeout: 10_000 });
   await page.waitForTimeout(500);
   expect(asked.length).toBeGreaterThan(0);
@@ -967,6 +984,96 @@ test("a long recording is cut between the right sentences, not at a dramatic pau
   });
   // every cut within a tenth of a second of the real pause between the paragraphs
   for (const off of r) expect(off).toBeLessThan(0.1);
+});
+
+test("read aloud carries on where the voice stopped when the app is opened again, not from the top of the page", async ({ page }) => {
+  test.skip(test.info().project.name !== "iphone", "one layout is enough");
+  // each clip "plays" for 8 s, so the first paragraph lit after pressing play is easy to see
+  await page.addInitScript(() => {
+    type T = HTMLMediaElement & { _t?: number };
+    HTMLMediaElement.prototype.play = function (this: T) {
+      clearTimeout(this._t);
+      this._t = window.setTimeout(() => this.dispatchEvent(new Event("ended")), 8000);
+      return Promise.resolve();
+    };
+    HTMLMediaElement.prototype.pause = function (this: T) { clearTimeout(this._t); };
+  });
+  await page.goto("/#/settings");
+  await page.locator("#key").fill("AIza-test-key-000000000000000000");
+  await page.getByRole("button", { name: "Save", exact: true }).first().click();
+  await addSample(page);
+  let frame = await openBook(page);
+  await page.getByRole("button", { name: "Read aloud" }).click();
+  await expect(frame.locator(".tts-current")).toHaveText("The Keeper", { timeout: 10_000 });
+  await expect(frame.locator(".tts-current")).toContainText("Maren Holt", { timeout: 15_000 });
+  await page.waitForTimeout(500);
+  // the phone puts the app away; next day it's opened again on the same page, and play is pressed
+  await page.goto("/");
+  frame = await openBook(page);
+  await page.getByRole("button", { name: "Read aloud" }).click();
+  await expect(frame.locator(".tts-current")).toContainText("Maren Holt", { timeout: 6000 });
+});
+
+test("paused, then reading on by eye: the place kept is the page you're on, not the voice's", async ({ page }) => {
+  test.skip(test.info().project.name !== "iphone", "one layout is enough");
+  // a stand-in speaker that can be paused (clips "play" for 1 s)
+  await page.addInitScript(() => {
+    type T = HTMLMediaElement & { _t?: number };
+    Object.defineProperty(HTMLMediaElement.prototype, "paused", { get(this: T) { return !this._t; } });
+    HTMLMediaElement.prototype.play = function (this: T) {
+      clearTimeout(this._t);
+      this._t = window.setTimeout(() => { this._t = 0; this.dispatchEvent(new Event("ended")); }, 1000);
+      return Promise.resolve();
+    };
+    HTMLMediaElement.prototype.pause = function (this: T) { clearTimeout(this._t); this._t = 0; };
+  });
+  await page.goto("/#/settings");
+  await page.locator("#key").fill("AIza-test-key-000000000000000000");
+  await page.getByRole("button", { name: "Save", exact: true }).first().click();
+  await addSample(page);
+  const frame = await openBook(page);
+  await page.getByRole("button", { name: "Read aloud" }).click();
+  await expect(frame.locator(".tts-current")).toContainText("Maren Holt", { timeout: 15_000 });
+  await page.getByRole("button", { name: "Pause", exact: true }).click();
+  await expect(page.getByRole("button", { name: "Play", exact: true })).toBeVisible();
+  const label = page.locator(".pos-label");
+  let shown = await label.getAttribute("data-cfi");
+  for (let n = 0; n < 2; n++) {
+    const was = shown;
+    await page.keyboard.press("ArrowRight");
+    await expect(label).not.toHaveAttribute("data-cfi", was!);
+    shown = await label.getAttribute("data-cfi");
+  }
+  await expect.poll(async () => page.evaluate(async () => {
+    const { db } = await import("/src/db.ts");
+    return (await (await db()).getAll("books"))[0].cfi as string;
+  }), { timeout: 5000 }).toBe(shown);
+});
+
+test("a real Google recording of several paragraphs is cut where each paragraph ends", async ({ page }) => {
+  test.skip(test.info().project.name !== "iphone", "one browser is enough");
+  // Gemini's steady voice pauses about as long between sentences as between paragraphs, so the
+  // cut has to line up every sentence; cutting by paragraph lengths alone missed by up to 2 s here
+  const fx = JSON.parse(fs.readFileSync(path.resolve("tests", "fixtures", "gemini-steady.json"), "utf8")) as { paras: string[]; ends: number[] };
+  // the recording as 4 kHz µ-law samples (small, and needs no audio decoder in the test browser)
+  const ulaw = fs.readFileSync(path.resolve("tests", "fixtures", "gemini-steady.ulaw")).toString("base64");
+  await page.goto("/");
+  const off = await page.evaluate(async ({ fx, ulaw }) => {
+    const { splitWav, wavSeconds, everySentence } = await import("/src/tts.ts");
+    const u = Uint8Array.from(atob(ulaw), (c) => c.charCodeAt(0)), rate = 4000, n = u.length;
+    const expand = (x: number) => { x = ~x & 255; const e = (x >> 4) & 7, y = ((((x & 15) << 3) + 132) << e) - 132; return x & 128 ? -y : y; };
+    const b = new ArrayBuffer(44 + n * 2), v = new DataView(b);
+    const str = (o: number, t: string) => { for (let i = 0; i < t.length; i++) v.setUint8(o + i, t.charCodeAt(i)); };
+    str(0, "RIFF"); v.setUint32(4, 36 + n * 2, true); str(8, "WAVE"); str(12, "fmt "); v.setUint32(16, 16, true);
+    v.setUint16(20, 1, true); v.setUint16(22, 1, true); v.setUint32(24, rate, true); v.setUint32(28, rate * 2, true);
+    v.setUint16(32, 2, true); v.setUint16(34, 16, true); str(36, "data"); v.setUint32(40, n * 2, true);
+    for (let i = 0; i < n; i++) v.setInt16(44 + i * 2, expand(u[i]), true);
+    let at = 0;
+    return splitWav(b, fx.paras.map((p) => p.length), fx.paras.map((p) => everySentence(p).map((t) => t.length)))!
+      .slice(0, -1).map((piece, k) => Math.abs((at += wavSeconds(piece)) - fx.ends[k]));
+  }, { fx, ulaw });
+  expect(off).toHaveLength(fx.ends.length);
+  for (const o of off) expect(o).toBeLessThan(0.5);
 });
 
 test("gaps between paragraphs: quick turns in a conversation, a breath at a new subject", async ({ page }) => {

@@ -20,6 +20,10 @@ export interface BookRec {
   desktopAudio?: boolean; // read aloud with the audiobook the desktop makes, not Google's voice
 }
 
+/** Where the voice was last in a book: section, paragraph, piece of it, seconds into that piece,
+ *  and when. Kept in "kv" as `listen|<book id>`, apart from the book (whose record holds the file). */
+export interface ListenAt { section: number; block: number; i: number; t: number; at: number }
+
 export interface StoredImage { type: string; bytes: ArrayBuffer }
 
 export class BookFileLostError extends Error {
@@ -145,6 +149,7 @@ export async function deleteBook(id: string) {
   }
   await tx.done;
   await d.delete("kv", `cast|${id}`); // the characters' voices for this book
+  await d.delete("kv", `listen|${id}`); // where the voice was
   // Spending records stay: they are the history of what was spent.
 }
 
