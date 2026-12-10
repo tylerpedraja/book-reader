@@ -808,7 +808,7 @@ test("desktop audiobook: generate (characters, a voice each, try another), made 
   await expect(sheet.locator(".chip-tag")).toHaveText(["Woman", "age 45", "from Cornwall", "Soft West Country accent"]);
   // no line counts; the sheet shows all of itself (it scrolls if it must, nothing squeezed or cut off)
   await expect(setup.getByText(/\blines?\b/)).toHaveCount(0);
-  expect(await sheet.evaluate((el) => [...el.children].every((k) => k.scrollHeight <= k.clientHeight + 1))).toBe(true);
+  expect(await sheet.locator(".person-scroll").evaluate((el) => [...el.children].every((k) => k.scrollHeight <= k.clientHeight + 1))).toBe(true);
   await sheet.getByRole("button", { name: "Done" }).scrollIntoViewIfNeeded();
   await expect(sheet.getByRole("button", { name: "Done" })).toBeInViewport();
   await sheet.getByRole("button", { name: "Try another" }).click();
@@ -819,6 +819,23 @@ test("desktop audiobook: generate (characters, a voice each, try another), made 
   expect(picks).toEqual([["Maren Holt", 1], ["Maren Holt", 0]]);
   await sheet.getByRole("button", { name: "Done" }).click();
   await expect(sheet).toBeHidden();
+  // it also closes with its close button, and by dragging its top down
+  await maren.click();
+  await sheet.getByRole("button", { name: "Close Maren Holt" }).click();
+  await expect(sheet).toBeHidden();
+  await maren.click();
+  const grab = (await sheet.locator(".person-top").boundingBox())!;
+  await page.mouse.move(grab.x + 60, grab.y + 15);
+  await page.mouse.down();
+  for (const dy of [40, 100, 180, 260]) await page.mouse.move(grab.x + 60, grab.y + 15 + dy);
+  await page.mouse.up();
+  await expect(sheet).toBeHidden();
+  // a small drag springs back
+  await maren.click();
+  const g2 = (await sheet.locator(".person-top").boundingBox())!;
+  await page.mouse.move(g2.x + 60, g2.y + 15); await page.mouse.down(); await page.mouse.move(g2.x + 60, g2.y + 35); await page.mouse.up();
+  await expect(sheet).toBeVisible();
+  await sheet.getByRole("button", { name: "Done" }).click();
 
   // it can be closed at any step; opening it again picks up where it was
   await setup.getByRole("button", { name: "Close" }).click();

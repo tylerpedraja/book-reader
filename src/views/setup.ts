@@ -160,15 +160,21 @@ export function openSetup(host: HTMLElement, bookId: string, opts: { prepare?: (
       c.busy = false; redraw(name);
     }
 
+    let dragging = false; // the sheet being dragged: it isn't redrawn under the finger
     function drawPerson() {
       if (!open) { detail.hidden = true; return; }
+      if (dragging) return;
       const c = cast.get(open)!, q = c.p;
       const { rest } = profile(q.voice);
       detail.hidden = false;
-      detail.replaceChildren(
-        h("div", { class: "scrim", onclick: () => openPerson(undefined) }),
-        h("div", { class: "person-sheet", role: "dialog", "aria-label": q.name },
-          h("div", { class: "grab" }),
+      const shut = () => openPerson(undefined);
+      // the handle and the top drag it down and away; the middle scrolls; Done and the close button always show
+      const top = h("div", { class: "person-top" },
+        h("div", { class: "grab" }),
+        h("button", { class: "icon-btn person-close", "aria-label": `Close ${q.name}`, onclick: shut }, icon("close", 18)));
+      const panel = h("div", { class: "person-sheet", role: "dialog", "aria-label": q.name },
+        top,
+        h("div", { class: "person-scroll" },
           h("div", { class: "person-head" },
             q.picked >= 0 && !c.busy ? playBtn(q, true) : "",
             h("div", {}, h("div", { class: "person-name" }, q.name),
@@ -184,11 +190,31 @@ export function openSetup(host: HTMLElement, bookId: string, opts: { prepare?: (
                   class: "take", "aria-pressed": String(n === q.picked), "aria-label": `Voice ${n + 1}`,
                   onclick: () => (n === q.picked ? play(q, n) : pick(q.name, n)),
                 }, String(n + 1)))),
-              h("button", { class: "btn small", onclick: () => another(q.name) }, "↻ Try another")),
-          h("button", { class: "btn primary block", onclick: () => openPerson(undefined) }, "Done"),
-        ),
+              h("button", { class: "btn small", onclick: () => another(q.name) }, "↻ Try another"))),
+        h("div", { class: "person-foot" }, h("button", { class: "btn primary block", onclick: shut }, "Done")),
       );
+      let y0 = -1, dy = 0;
+      top.addEventListener("pointerdown", (e) => {
+        if ((e.target as HTMLElement).closest("button")) return;
+        y0 = e.clientY; dy = 0; dragging = true; top.setPointerCapture(e.pointerId); panel.style.transition = "none";
+      });
+      top.addEventListener("pointermove", (e) => {
+        if (y0 < 0) return;
+        dy = Math.max(0, e.clientY - y0);
+        panel.style.transform = `translateY(${dy}px)`;
+      });
+      const let_go = () => {
+        if (y0 < 0) return;
+        y0 = -1; dragging = false;
+        panel.style.transition = "transform 0.18s ease-out";
+        if (dy > Math.min(120, panel.offsetHeight / 4)) { panel.style.transform = "translateY(100%)"; setTimeout(shut, 170); }
+        else panel.style.transform = "";
+      };
+      top.addEventListener("pointerup", let_go);
+      top.addEventListener("pointercancel", let_go);
+      detail.replaceChildren(h("div", { class: "scrim", onclick: shut }), panel);
     }
+
     function openPerson(name: string | undefined) {
       const was = open;
       open = name;
