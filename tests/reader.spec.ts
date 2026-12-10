@@ -778,7 +778,7 @@ test("desktop audiobook: generate (characters, a voice each, try another), made 
   await page.getByRole("button", { name: "Read aloud" }).click();
   const setup = page.getByRole("dialog", { name: "Generate Audiobook" });
   await expect(setup).toBeVisible();
-  await expect(setup.getByRole("listitem")).toHaveText(["1 Characters", "2 Voices"]); // no third step: progress is in the player
+  await expect(setup.getByRole("listitem")).toHaveCount(0); // one page, no steps: the bar, then the cards
   await expect.poll(() => sent.length).toBe(1);
   expect(sent[0].run).toBe(false);
   expect(sent[0].startAt).toBe(0);
@@ -789,7 +789,7 @@ test("desktop audiobook: generate (characters, a voice each, try another), made 
   expect(Math.max(...sent[0].chunks.map((c) => c.pause))).toBeGreaterThanOrEqual(2500);
 
   // voices: the cast as a playbill, each tile with who they are, how they should sound in plain words, and a play button
-  await expect(setup.locator('[aria-current="step"]')).toHaveText("2 Voices");
+  await expect(setup.locator(".bill").first()).toBeVisible();
   const maren = setup.locator(".bill").filter({ hasText: "Maren Holt" });
   await expect(maren.getByText("The lighthouse keeper at Gull Point")).toBeVisible();
   await expect(maren.locator(".chip-tag")).toHaveText(["Woman", "age 45", "from Cornwall", "Soft West Country accent"]);
@@ -806,6 +806,11 @@ test("desktop audiobook: generate (characters, a voice each, try another), made 
   await maren.click();
   const sheet = setup.getByRole("dialog", { name: "Maren Holt" });
   await expect(sheet.locator(".chip-tag")).toHaveText(["Woman", "age 45", "from Cornwall", "Soft West Country accent"]);
+  // no line counts; the sheet shows all of itself (it scrolls if it must, nothing squeezed or cut off)
+  await expect(setup.getByText(/\blines?\b/)).toHaveCount(0);
+  expect(await sheet.evaluate((el) => [...el.children].every((k) => k.scrollHeight <= k.clientHeight + 1))).toBe(true);
+  await sheet.getByRole("button", { name: "Done" }).scrollIntoViewIfNeeded();
+  await expect(sheet.getByRole("button", { name: "Done" })).toBeInViewport();
   await sheet.getByRole("button", { name: "Try another" }).click();
   await expect(sheet.getByRole("group", { name: "Maren Holt’s voices" }).getByRole("button", { name: "Voice 2" })).toHaveAttribute("aria-pressed", "true");
   expect(more).toEqual(["Maren Holt:1"]);
@@ -819,7 +824,7 @@ test("desktop audiobook: generate (characters, a voice each, try another), made 
   await setup.getByRole("button", { name: "Close" }).click();
   await expect(setup).toHaveCount(0);
   await page.getByRole("button", { name: "Read aloud" }).click();
-  await expect(setup.locator('[aria-current="step"]')).toHaveText("2 Voices");
+  await expect(setup.locator(".bill").first()).toBeVisible();
   expect(sent).toHaveLength(1); // not sent again
   expect(starts).toBe(0);
 
@@ -835,7 +840,7 @@ test("desktop audiobook: generate (characters, a voice each, try another), made 
   await page.locator(".listen-bar").getByRole("button", { name: "Voices" }).click();
   await expect(page.getByRole("progressbar", { name: "Generating performance audio" })).toHaveAttribute("aria-valuenow", "75");
   await page.getByRole("button", { name: "Character voices" }).click();
-  await expect(setup.locator('[aria-current="step"]')).toHaveText("2 Voices");
+  await expect(setup.locator(".bill").first()).toBeVisible();
   await expect(setup.getByRole("button", { name: "Done", exact: true })).toBeVisible();
   await setup.getByRole("button", { name: "Close" }).click();
   await page.getByRole("button", { name: "Stop reading aloud" }).click();

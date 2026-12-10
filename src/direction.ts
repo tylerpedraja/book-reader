@@ -67,12 +67,15 @@ export interface Directed { sentences: string[]; styles: string[] }
 
 const STRENGTH = ["", "barely coloured", "gently", "clearly felt", "strongly", "with full force"];
 
-/** The cast entry for a speaker's name ("Maren" finds "Maren Holt"). */
+/** The cast entry for a speaker's name ("Maren" finds "Maren Holt"). A shorter name finds a longer one only when
+ *  just one fits, and a longer name never finds a shorter one ("Other Mommy" is not "Mommy"). */
 export function findCharacter(cast: Character[], name?: string) {
   if (!name || /^narrat/i.test(name)) return undefined;
-  const n = name.toLowerCase();
-  return cast.find((c) => c.name.toLowerCase() === n)
-    ?? cast.find((c) => c.name.toLowerCase().split(/\s+/).includes(n) || n.split(/\s+/).includes(c.name.toLowerCase()));
+  const n = name.toLowerCase().trim();
+  const exact = cast.find((c) => c.name.toLowerCase() === n);
+  if (exact || /\s/.test(n)) return exact;
+  const fits = cast.filter((c) => c.name.toLowerCase().split(/\s+/).includes(n));
+  return fits.length === 1 ? fits[0] : undefined;
 }
 
 /** How a stretch should sound, as the voice is told it: the character's fixed voice, then the mood. */

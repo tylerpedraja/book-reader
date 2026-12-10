@@ -503,7 +503,9 @@ a { color: var(--accent); }
 .person-sheet-wrap { position: fixed; inset: 0; z-index: 80; }
 .person-sheet-wrap[hidden] { display: none; }
 .person-sheet-wrap .scrim { position: absolute; inset: 0; background: rgba(31, 27, 22, 0.32); }
-.person-sheet { position: absolute; left: 0; right: 0; bottom: 0; max-height: 85%; overflow-y: auto; display: flex; flex-direction: column; gap: 10px;
+/* scrolls when it's taller than the screen; what's in it keeps its height (else it's squeezed and cut off) */
+.person-sheet > * { flex-shrink: 0; }
+.person-sheet { position: absolute; left: 0; right: 0; bottom: 0; max-height: calc(100% - var(--safe-top) - 24px); overflow-y: auto; overscroll-behavior: contain; -webkit-overflow-scrolling: touch; display: flex; flex-direction: column; gap: 10px;
   padding: 10px 18px calc(18px + var(--safe-bottom)); background: var(--surface); border-radius: 22px 22px 0 0; box-shadow: 0 -10px 30px var(--shadow); }
 .person-sheet .grab { width: 40px; height: 5px; border-radius: 3px; background: var(--line); margin: 0 auto 4px; }
 .person-head { display: flex; gap: 12px; align-items: center; }

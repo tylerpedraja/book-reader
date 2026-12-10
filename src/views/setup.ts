@@ -1,5 +1,5 @@
-// Generate Audiobook, for a book read with Chatterbox: (1) the book is read for its characters, (2) the cast as a
-// playbill, a voice made for each: tap a tile's play button to hear it, or the tile for who they are, how they should
+// Generate Audiobook, for a book read with Chatterbox: one page. A bar while the book is read for its characters,
+// then the cast as a playbill, a voice made for each: tap a tile's play button to hear it, or the tile for who they are, how they should
 // sound, their takes and Try another. Generate Audiobook starts it; how far it's got shows in the read-aloud bar.
 // It can be closed at any step: the desktop carries on, and opening it again picks up where things are.
 import { bookProgress, castList, findCast, firstVoices, moreVoices, pickVoice, startBook, voiceChoice, type CastPerson } from "../desktop";
@@ -64,13 +64,12 @@ export function openSetup(host: HTMLElement, bookId: string, opts: { prepare?: (
     } catch (err) { stop(); log("warn", "voice sample:", err); }
   }
   const close = () => { stop(); sheet.remove(); };
-  const steps = h("ol", { class: "setup-steps", "aria-label": "Steps" });
   const body = h("div", { class: "cast-body" });
   const foot = h("div", { class: "setup-foot", hidden: true });
   const sheet = h("div", { class: "cast-sheet setup", role: "dialog", "aria-modal": "true", "aria-label": "Generate Audiobook" },
     h("div", { class: "cast-bar" }, h("div", { class: "cast-title" }, "Generate Audiobook"),
       h("button", { class: "icon-btn", "aria-label": "Close", onclick: close }, icon("close"))),
-    steps, body, foot);
+    body, foot);
   host.append(sheet);
 
   let at: Step = "characters";
@@ -79,9 +78,7 @@ export function openSetup(host: HTMLElement, bookId: string, opts: { prepare?: (
     at = step;
     stop();
     foot.hidden = step !== "voices";
-    const names: [Step, string][] = [["characters", "Characters"], ["voices", "Voices"]];
-    steps.replaceChildren(...names.map(([s, label], i) =>
-      h("li", { class: s === step ? "current" : "", "aria-current": s === step ? "step" : "false" }, `${i + 1} ${label}`)));
+    sheet.dataset.step = step;
   }
   const fail = (e: unknown, retry: () => void) =>
     body.replaceChildren(h("p", { class: "muted" }, (e as Error).message), h("button", { class: "btn", onclick: retry }, "Try again"));
@@ -112,7 +109,6 @@ export function openSetup(host: HTMLElement, bookId: string, opts: { prepare?: (
   /* ---------- 2: the cast, a voice each ---------- */
   async function voices() {
     show("voices");
-    body.replaceChildren(h("p", { class: "muted" }, "Making a voice for each character…"));
     let people: CastPerson[];
     try { people = await firstVoices(bookId); }
     catch (e) { return fail(e, () => void voices()); }
@@ -143,8 +139,7 @@ export function openSetup(host: HTMLElement, bookId: string, opts: { prepare?: (
         tags(q),
         q.about ? h("div", { class: "bill-about" }, q.about) : "",
         profile(q.voice).rest ? h("div", { class: "bill-desc" }, profile(q.voice).rest) : "",
-        ready ? h("div", { class: "muted small" }, `${q.lines.toLocaleString()} ${q.lines === 1 ? "line" : "lines"}`)
-          : h("div", { class: "muted small" }, h("span", { class: "spin" }), c.busy ? "Making…" : "Making a voice…"),
+        ready ? "" : h("div", { class: "muted small" }, h("span", { class: "spin" }), c.busy ? "Making…" : "Making a voice…"),
       );
       c.tile.replaceWith(el);
       c.tile = el;
@@ -180,7 +175,6 @@ export function openSetup(host: HTMLElement, bookId: string, opts: { prepare?: (
               q.about ? h("div", { class: "muted small" }, q.about) : "")),
           tags(q),
           rest ? h("div", { class: "person-desc" }, rest) : "",
-          h("div", { class: "muted small" }, `${q.lines.toLocaleString()} ${q.lines === 1 ? "line" : "lines"} in the book`),
           c.busy || q.picked < 0
             ? h("div", { class: "muted small" }, h("span", { class: "spin" }), "Making a voice…")
             : h("div", { class: "takes" },
@@ -209,7 +203,10 @@ export function openSetup(host: HTMLElement, bookId: string, opts: { prepare?: (
     for (const p of people) { cast.set(p.name, { p, busy: false, tile: h("div") }); grid.append(cast.get(p.name)!.tile); tile(p.name); }
     body.replaceChildren(
       h("p", { class: "muted small" }, `${people.length} ${people.length === 1 ? "character" : "characters"}. Tap ▶ to hear a voice, or a character for more and to try another.`),
-      grid, detail);
+      grid);
+    // over the whole window, not inside the scrolling list (Safari sends a swipe on it to the list behind)
+    sheet.querySelector(".person-sheet-wrap")?.remove();
+    sheet.append(detail);
     const note = h("p", { class: "muted small" }, started
       ? "A new voice remakes that character’s lines."
       : "Makes the audiobook on your desktop: about $2–6. Its progress shows in the read-aloud bar.");

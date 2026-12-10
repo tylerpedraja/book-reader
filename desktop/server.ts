@@ -233,7 +233,8 @@ function castBook(b: Book) {
 }
 // 2: the setting is worked out first and accents follow it (before, Americans came out English)
 // 3: someone whose voice changes partway (a child who grows up) gets a voice for each stage
-const CAST_VERSION = 3;
+// 4: names kept apart ("Other Mommy" had been taken for "Mommy")
+const CAST_VERSION = 4;
 /** The paragraph a stage starts at, from words copied out of it (-1: not found). */
 function paragraphOf(b: Book, words: string) {
   const norm = (t: string) => t.toLowerCase().replace(/[’‘]/g, "'").replace(/[“”]/g, '"').replace(/\s+/g, " ").trim();
@@ -284,12 +285,23 @@ async function readForCast(b: Book) {
   if (j.setting?.trim()) b.setting = j.setting.trim().slice(0, 200);
   const again = b.castFound; // read before, the older way: its descriptions are replaced
   const cast = readJson<Cast>(castFile(b), { people: [], aliases: {} });
+  // nothing made yet: the cast is made again from this reading (an older one may have merged two people), and who
+  // says what is worked out again with it
+  const fresh = again && progress(b).done === 0;
+  if (fresh) {
+    const names = new Set((j.people ?? []).map((p) => p.name?.trim().toLowerCase()));
+    cast.aliases = Object.fromEntries(Object.entries(cast.aliases).filter(([a]) => !names.has(a)));
+    fs.rmSync(directionsFile(b), { force: true });
+  }
+  // this reading's names: matched to the cast exactly (or by an alias given now), never loosely
+  const same = (name: string) => cast.people.find((c) => c.name.toLowerCase() === name.toLowerCase()) ?? (cast.aliases[name.toLowerCase()] && !named(name) ? who(cast, name) : undefined);
+  const named = (name: string) => (j.people ?? []).some((p) => p.name?.trim().toLowerCase() === name.toLowerCase());
   b.castLines ??= {};
   b.castAbout ??= {};
   for (const p of j.people ?? []) {
     const name = p.name?.trim().slice(0, 60);
     if (!name || /^narrat/i.test(name)) continue;
-    let c = who(cast, name);
+    let c = same(name);
     if (!c && p.voice) { c = { name, voice: p.voice.trim().slice(0, 400) }; cast.people.push(c); }
     if (!c) continue;
     if (again && p.voice?.trim()) {
@@ -305,7 +317,8 @@ async function readForCast(b: Book) {
         log(`${b.title}: ${c.name} recast (${first(was)} → ${first(now)})`);
       }
     }
-    for (const a of p.aliases ?? []) if (a.trim() && !who(cast, a.trim())) cast.aliases[a.trim().toLowerCase()] = c.name;
+    // another name for them, unless it is someone else's own name
+    for (const a of p.aliases ?? []) if (a.trim() && !named(a.trim()) && !same(a.trim())) cast.aliases[a.trim().toLowerCase()] = c.name;
     b.castLines[c.name] = Math.max(b.castLines[c.name] ?? 0, Number(p.lines) || 1);
     if (p.about?.trim() && (again || !b.castAbout[c.name])) b.castAbout[c.name] = p.about.trim().slice(0, 120);
     // later stages of their life, each its own cast entry (and voice), from the paragraph it starts at
