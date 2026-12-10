@@ -1,6 +1,6 @@
 import ePub, { type Rendition } from "epubjs";
 import { bookBytes, coverBlob, db, getSettings, saveSettings, type BookRec, type ListenAt, type PeopleRec, type VoiceEngine } from "../db";
-import { discoverPeople, loadPeople, peopleAt, peopleAuto } from "../people";
+import { discoverPeople, loadPeople, peopleAt, peopleAuto, portraitsFresh, portraitsKept, writePortraits } from "../people";
 import { openPeople } from "./people";
 import { formatUsd, totals } from "../cost";
 import { createNarrator, type Chunk, type Place } from "../narrator";
@@ -110,12 +110,20 @@ export async function readerView(root: HTMLElement, bookId: string) {
   const shell = h("div", { class: `reader${startImmersive ? " immersive" : ""}` });
   /* ---------- characters: read for as you go (from the start), shown only up to where you are ---------- */
   let peopleRecs = new Map<number, PeopleRec>();
-  const reloadPeople = async () => { peopleRecs = await loadPeople(bookId); };
+  // who each one is so far, written ahead (once the book's been read for characters up to here), so a tapped name shows at once
+  const freshenPortraits = async () => {
+    if (!peopleAuto() || !settings.geminiKey) return;
+    if (chapters.some((c) => c.index <= pos.chapterIndex && !peopleRecs.has(c.index))) return;
+    const at = peopleAt(chapters, peopleRecs, pos);
+    if (!at.people.length || portraitsFresh(await portraitsKept(bookId, at), at)) return;
+    await writePortraits(bookRec, at).catch((e) => log("warn", "character portraits:", e));
+  };
+  const reloadPeople = async () => { peopleRecs = await loadPeople(bookId); void freshenPortraits(); };
   void reloadPeople();
   if (peopleAuto() && settings.geminiKey)
     void discoverPeople(bookRec, chapters, () => void reloadPeople()).catch((e) => log("warn", "characters:", e));
   const showPeople = (only?: string[]) =>
-    openPeople(root, { chapters, recs: () => peopleRecs, pos, bookId, hasKey: !!settings.geminiKey, only });
+    openPeople(root, { book: bookRec, chapters, recs: () => peopleRecs, pos, bookId, hasKey: !!settings.geminiKey, only });
 
   const chat = await createChat({
     book: bookRec,
@@ -351,7 +359,7 @@ export async function readerView(root: HTMLElement, bookId: string) {
     const madeTick = async () => {
       if (!bookRec.desktopAudio || engine() !== "chatterbox") { madeBtn.hidden = true; return; }
       const p = await bookProgress(bookId).catch(() => undefined);
-      const pct = p?.total ? Math.floor((p.done / p.total) * 100) : 0;
+      const pct = Math.floor((p?.made ?? (p?.total ? p.done / p.total : 0)) * 100); // the same as the bar in the voices menu
       madeBtn.hidden = !p || p.done >= p.total;
       madeBtn.textContent = `${pct}%`;
       madeBtn.setAttribute("aria-label", `Audiobook generated: ${pct}%`);

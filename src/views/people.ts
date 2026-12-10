@@ -1,11 +1,13 @@
-// Characters: everyone met so far, who they are and what they've done, as of where the reader is (nothing later).
+// Characters: everyone met so far and who they are in the story, as of where the reader is (nothing later).
 // Opened from Contents, or from a highlighted name (straight to that person, or a choice if the name fits several).
-import type { ChapterRec, PeopleRec } from "../db";
+import type { BookRec, ChapterRec, PeopleRec } from "../db";
 import type { Position } from "../ai";
-import { discovering, peopleAt, type Person } from "../people";
+import { discovering, peopleAt, peopleStopped, portraitsFresh, portraitsKept, writePortraits, type Person } from "../people";
+import { log } from "../log";
 import { h, icon } from "../ui";
 
 export function openPeople(host: HTMLElement, o: {
+  book: BookRec;
   chapters: ChapterRec[];
   recs: () => Map<number, PeopleRec>;     // what's been read for characters so far (it grows while this is open)
   pos: Position;
@@ -30,12 +32,29 @@ export function openPeople(host: HTMLElement, o: {
     const missing = upTo.filter((c) => !recs.has(c.index)).length;
     if (!missing) return "";
     if (!o.hasKey) return "Characters are found with your Gemini key: add one in Settings.";
-    return discovering(o.bookId)
-      ? `Still reading the book for characters: ${upTo.length - missing} of ${upTo.length} chapters up to here.`
-      : "Not read for characters up to here yet.";
+    const read = `${upTo.length - missing} of ${upTo.length} chapters up to here`;
+    if (discovering(o.bookId)) return `Still reading the book for characters: ${read}.`;
+    const why = peopleStopped(o.bookId);
+    return why ? `Reading for characters stopped at ${read}: ${why}` : `Read for characters: ${read} so far.`;
   }
 
   let at: string | undefined; // whose entry is open
+  // who each one is so far: kept ones at once, written again if the reader has got well past them
+  let about: Record<string, string> = {};
+  let writingNow = false;
+  async function portraits() {
+    const here = now();
+    const kept = await portraitsKept(o.bookId, here);
+    about = kept?.who ?? {};
+    if (!portraitsFresh(kept, here) && here.people.length && o.hasKey && !behind()) {
+      writingNow = true; redraw();
+      try { about = (await writePortraits(o.book, here)).who; }
+      catch (e) { log("warn", "character portraits:", e); }
+      writingNow = false;
+    }
+    redraw();
+  }
+  const redraw = () => { if (!sheet.isConnected) return; if (at) entry(at); else list(); };
   function list() {
     at = undefined;
     back.hidden = true;
@@ -50,7 +69,7 @@ export function openPeople(host: HTMLElement, o: {
       shown.length ? h("div", { class: "cast-list people-list" }, shown.map((p) =>
         h("button", { class: "people-row", onclick: () => entry(p.name) },
           h("div", { class: "people-name" }, p.name),
-          p.now ? h("div", { class: "muted small" }, p.now) : ""))) : "",
+          h("div", { class: "muted small" }, firstSentence(about[p.name] ?? p.now))))) : "",
     );
   }
 
@@ -60,32 +79,19 @@ export function openPeople(host: HTMLElement, o: {
     at = name;
     back.hidden = !!o.only && o.only.length === 1;
     title.textContent = p.name;
-    body.replaceChildren(...entryView(p));
-  }
-
-  function entryView(p: Person) {
-    // what they've done, a heading per chapter
-    const groups: { chapter: string; items: string[] }[] = [];
-    for (const d of p.did) {
-      const g = groups.at(-1);
-      if (g?.chapter === d.chapter) g.items.push(d.text);
-      else groups.push({ chapter: d.chapter, items: [d.text] });
-    }
-    return [
+    body.replaceChildren(
       h("div", { class: "people-entry" },
         h("h2", { class: "people-title" }, p.name),
         p.aliases.length ? h("div", { class: "muted small" }, `Also called ${p.aliases.join(", ")}`) : "",
-        p.now ? h("p", { class: "people-now" }, p.now) : "",
-        groups.length ? h("h3", { class: "people-h" }, "So far") : "",
-        ...groups.map((g) => h("section", { class: "people-chapter" },
-          h("div", { class: "muted small" }, g.chapter),
-          h("ul", {}, g.items.map((t) => h("li", {}, t))))),
-        h("p", { class: "muted small" }, "Only what you’ve read so far."),
-      ),
-    ];
+        about[p.name] ? h("p", { class: "people-story" }, about[p.name])
+          : writingNow ? h("p", { class: "muted small" }, h("span", { class: "spin" }), "Writing who they are so far…")
+          : p.now ? h("p", { class: "people-story" }, p.now) : "",
+        h("p", { class: "muted small" }, "Only what you’ve read so far.")));
   }
+  const firstSentence = (t: string) => /^.*?[.!?](\s|$)/.exec(t)?.[0].trim() ?? t;
 
   if (o.only?.length === 1) entry(o.only[0]); else list();
+  void portraits();
   // while the book is still being read for characters, what's here grows
   const tick = () => {
     if (!sheet.isConnected) return;

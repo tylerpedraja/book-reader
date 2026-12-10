@@ -7,6 +7,11 @@ import { log } from "./log";
 export interface DesktopBook {
   id: string; title: string; stamp?: string; total: number; done: number;
   readyFrom: number; aheadCount: number; running: boolean; error?: string;
+  note?: string;        // worth knowing, not an error (e.g. the sample is made)
+  sample?: boolean;     // making (or made) only a sample: about 10 minutes from the reader's place
+  made?: number;        // of the whole book, by length (0–1)
+  /** When listening can start: ready, the share of the book made by then (for a mark on the bar), and minutes until. */
+  listen?: { ready: boolean; at: number; inMin: number };
   stage?: DesktopStage; // the step it's on now
 }
 /** What the desktop is doing for a book: reading it for its characters, renting a GPU, working out how each line
@@ -51,7 +56,8 @@ export async function bookProgress(id: string): Promise<DesktopBook | undefined>
   catch (e) { if (e instanceof DesktopError && /isn't on the desktop/.test(e.message)) return undefined; throw e; }
 }
 
-export const startBook = async (id: string) => (await (await call(`/books/${encodeURIComponent(id)}/start`, { method: "POST" })).json()) as DesktopBook;
+/** [sample]: only about 10 minutes from the reader's place, then it pauses (a try before the whole book). */
+export const startBook = async (id: string, sample = false) => (await (await call(`/books/${encodeURIComponent(id)}/start${sample ? "?sample=1" : ""}`, { method: "POST" })).json()) as DesktopBook;
 export const pauseBook = async (id: string) => (await (await call(`/books/${encodeURIComponent(id)}/pause`, { method: "POST" })).json()) as DesktopBook;
 
 /** One paragraph's audio, or undefined if the desktop hasn't made it yet. */

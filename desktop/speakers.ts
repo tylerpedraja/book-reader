@@ -6,6 +6,12 @@ import type { Character, Stretch } from "../src/direction.ts";
 
 export type Chat = (system: string, user: string, maxTokens: number, schema: object) => Promise<string>;
 
+/** The speech service won't answer at all (credits run out, a bad key): the book stops until it's fixed.
+ *  Never read as "nobody speaks here": that once handed 3,500 paragraphs of a book to the narrator. */
+export class ServiceStopped extends Error { constructor(m: string) { super(m); this.name = "ServiceStopped"; } }
+/** Only a garbled reply is worth asking again or working around; anything else stops the pass. */
+const garbled = (e: unknown) => e instanceof SyntaxError;
+
 /** Spoken words: “double” quotes, or British ‘single’ ones (a ’ followed by a letter is an apostrophe). */
 const QUOTES = /“[^”]*”?|"[^"]*"?|‘(?:[^’]|’(?=\w))*’?/g;
 export interface Quote { p: number; start: number; end: number; text: string }
@@ -77,7 +83,7 @@ export async function attribute(chat: Chat, opts: { title: string; paras: string
       const user = `Book: ${opts.title}\n\n<cast>\n${castText}\n</cast>\n\n<text>\n${render(paras, a, b, ask, known)}\n</text>\n\nWho speaks each of Q1 to Q${todo.length}?`;
       let answers: { q: number; speaker: string; reason?: string }[] = [];
       try { answers = (JSON.parse(await chat(SYSTEM, user, 120 + 60 * todo.length, SCHEMA)) as { answers: typeof answers }).answers ?? []; }
-      catch (e) { opts.log?.("speakers: reply unreadable", e instanceof Error ? e.message : e); }
+      catch (e) { if (!garbled(e)) throw e; opts.log?.("speakers: reply unreadable", e instanceof Error ? e.message : e); }
       const left: Quote[] = [];
       todo.forEach((q, n) => {
         const s = answers.find((x) => x.q === n + 1)?.speaker?.trim() ?? "";
@@ -232,8 +238,10 @@ export async function findSpeech(chat: Chat, opts: { title: string; paras: strin
     // garbled loses the whole batch, so it is asked once more
     for (let attempt = 0; attempt < 2 && !found.length; attempt++) {
       try { found = (JSON.parse(await chat(FIND_SYSTEM, user, 500 + 100 * (b - a) + Math.round(chars / 3), FIND_SCHEMA)) as { paragraphs: typeof found }).paragraphs ?? []; }
-      catch (e) { opts.log?.(`speech finder: reply unreadable${attempt ? "" : ", asking again"}`, e instanceof Error ? e.message : e); }
+      catch (e) { if (!garbled(e)) throw e; opts.log?.(`speech finder: reply unreadable${attempt ? "" : ", asking again"}`, e instanceof Error ? e.message : e); }
     }
+    // no answer is not "nobody speaks": the paragraphs aren't directed, and are tried again
+    if (!found.length) throw new Error(`speech finder: no answer for paragraphs ${a}–${b - 1}`);
     // one answer per paragraph, in order: go by the order (the numbers it gives can slip by one)
     if (found.length === b - a) found.forEach((f, k) => (f.p = a + k));
     for (const f of found) {

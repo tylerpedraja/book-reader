@@ -63,7 +63,7 @@ export interface ChapterRec {
 }
 
 /** Who is in each part of a chapter (parts cut at paragraph ends; [end] is where one ends in the chapter's text). */
-export interface PartPeople { end: number; people: { name: string; aliases: string[]; now: string; did: string }[] }
+export interface PartPeople { end: number; people: { name: string; aliases: string[]; now: string; did: string }[]; failed?: boolean /* read again next time */ }
 export interface PeopleRec { bookId: string; index: number; parts: PartPeople[]; createdAt: number }
 
 export interface SummaryRec {

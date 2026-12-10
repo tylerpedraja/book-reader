@@ -472,7 +472,9 @@ a { color: var(--accent); }
 .stage { display: flex; flex-direction: column; gap: 4px; margin: 2px 0 6px; }
 .stage-head { display: flex; justify-content: space-between; gap: 8px; font-size: 13px; color: var(--text, inherit); }
 .stage-pct { font-variant-numeric: tabular-nums; color: var(--muted); }
-.stage-track { height: 6px; border-radius: 3px; background: var(--line2); overflow: hidden; }
+.stage-track { position: relative; height: 6px; border-radius: 3px; background: var(--line2); }
+/* where enough is made ahead of you to start listening */
+.stage-mark { position: absolute; top: -4px; width: 3px; height: 14px; margin-left: -1.5px; border-radius: 2px; background: var(--text); }
 .stage-fill { height: 100%; background: var(--accent); border-radius: 3px; transition: width 0.4s ease; }
 .cast-wait { margin-top: 8px; }
 
@@ -542,3 +544,6 @@ a { color: var(--accent); }
 .people-chapter ul { margin: 4px 0 0; padding-left: 18px; line-height: 1.5; }
 .people-chapter li { margin: 2px 0; }
 .people .cast-bar .cast-title { flex: 1; }
+.people-story { font-size: 16px; line-height: 1.55; margin: 4px 0; }
+.people-details { margin-top: 8px; }
+.people-details summary { color: var(--accent); cursor: pointer; padding: 6px 0; }

@@ -21,7 +21,7 @@ function geminiMessage(status: number, detail: string) {
   if (detail.startsWith("PER_DAY"))
     return "Google's daily limit for this voice is used up (your account's tier allows only so many requests a day). It resets at midnight Pacific time; meanwhile try the Flash voice model in Settings.";
   if (/billing|quota|RESOURCE_EXHAUSTED/i.test(detail) || status === 429)
-    return /billing/i.test(detail) ? "Google needs billing turned on for this key's project." : "Google says too many requests or the quota is used up. Try again in a minute, or check billing.";
+    return /billing/i.test(detail) ? "Google says this key's project is out of credit or needs billing: check ai.studio/projects." : "Google says too many requests or the quota is used up. Try again in a minute, or check billing.";
   if (status === 0) return "Couldn't reach Google. Check your connection.";
   return `Gemini error ${status || ""}${detail ? `: ${detail}` : ""}`.trim();
 }

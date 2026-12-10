@@ -74,6 +74,7 @@ export function openSetup(host: HTMLElement, bookId: string, opts: { prepare?: (
 
   let at: Step = "characters";
   let started = false; // the audiobook is being made (or was): the voices step ends in Done
+  let sampled = false; // only a sample was made: next is the rest of the book
   function show(step: Step) {
     at = step;
     stop();
@@ -100,7 +101,8 @@ export function openSetup(host: HTMLElement, bookId: string, opts: { prepare?: (
     try {
       await opts.prepare?.();
       const p = await bookProgress(bookId);
-      started = !!p && (p.running || p.done > 0);
+      sampled = !!p?.sample && !p.running;
+      started = !!p && (p.running || p.done > 0) && !sampled;
       await findCast(bookId); // quick once it's been read (it's only read again if that reading is out of date)
       if (sheet.isConnected) void voices();
     } catch (e) { if (sheet.isConnected) fail(e, () => void characters()); }
@@ -247,16 +249,17 @@ export function openSetup(host: HTMLElement, bookId: string, opts: { prepare?: (
     const note = h("p", { class: "muted small" }, started
       ? "A new voice remakes that character’s lines."
       : "Makes the audiobook on your desktop: about $2–6. Its progress shows in the read-aloud bar.");
-    const go = h("button", {
-      class: "btn primary block", onclick: async () => {
-        stop();
-        if (started) return close();
-        go.disabled = true;
-        try { await startBook(bookId); log("info", "audiobook: generating"); close(); opts.onListen(); }
-        catch (e) { go.disabled = false; note.textContent = (e as Error).message; }
-      },
-    }, started ? "Done" : "Generate Audiobook");
-    foot.replaceChildren(note, go);
+    const begin = (sample: boolean) => async () => {
+      stop();
+      if (started) return close();
+      go.disabled = trySample.disabled = true;
+      try { await startBook(bookId, sample); log("info", `audiobook: generating${sample ? " a sample" : ""}`); close(); opts.onListen(); }
+      catch (e) { go.disabled = trySample.disabled = false; note.textContent = (e as Error).message; }
+    };
+    const go = h("button", { class: "btn primary block", onclick: begin(false) }, started ? "Done" : sampled ? "Generate the rest" : "Generate Audiobook");
+    // a try first: about 10 minutes from where you are, to hear the voices and who says what before paying for the book
+    const trySample = h("button", { class: "btn block", onclick: begin(true) }, "Try 10 minutes first");
+    foot.replaceChildren(note, ...(started || sampled ? [] : [trySample]), go);
 
     // voices still being made arrive as they're done
     const refresh = async () => {

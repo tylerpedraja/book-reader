@@ -26,23 +26,36 @@ export function stageBar(label: string, frac: number) {
     h("div", { class: "stage-track" }, h("div", { class: "stage-fill", style: `width:${pct}%` })));
 }
 
-/** The book overall, in words. */
+/** The whole book's audio in one bar, with a mark where enough is made ahead of you to start listening. */
+export function bookBar(p: DesktopBook) {
+  const made = p.made ?? (p.total ? p.done / p.total : 0);
+  const pct = Math.floor(made * 100);
+  const mark = p.listen && !p.listen.ready && p.listen.at > made ? p.listen.at : undefined;
+  return h("div", { class: "stage", role: "progressbar", "aria-label": "Audiobook made", "aria-valuemin": "0", "aria-valuemax": "100", "aria-valuenow": String(pct) },
+    h("div", { class: "stage-head" }, h("span", {}, "Audiobook"), h("span", { class: "stage-pct" }, `${pct}%`)),
+    h("div", { class: "stage-track" },
+      h("div", { class: "stage-fill", style: `width:${made * 100}%` }),
+      mark !== undefined ? h("div", { class: "stage-mark", style: `left:${mark * 100}%`, title: "Listening can start here" }) : ""));
+}
+
+/** The book overall, in words: chiefly, whether you can listen yet. */
 export function overallText(p: DesktopBook) {
   if (p.error) return `Desktop problem: ${p.error}`;
   if (p.done >= p.total) return "Made: the whole book is ready";
-  if (p.running && p.done === 0 && !p.stage) return "Starting: renting a GPU and setting up (about 10 minutes)";
-  // a count, not only a percentage: a long book sits at "0%" for its whole first hour
-  const pct = p.total ? Math.floor((p.done / p.total) * 100) : 0;
-  return `${p.running ? "Making" : "Paused"}: ${p.done.toLocaleString()} of ${p.total.toLocaleString()} paragraphs ready (${pct}%)`;
+  if (!p.running) return p.note ?? "Paused";
+  if (p.sample) return "Making a 10-minute sample from where you are";
+  if (p.done === 0 && (!p.stage || p.stage.step === "gpu")) return "Starting: renting a GPU and setting up (about 10 minutes)";
+  if (p.listen?.ready) return "Ready: you can listen now, it keeps ahead of you";
+  if (p.listen) return `You can start listening in about ${p.listen.inMin} min (at the mark)`;
+  return "Working out when you can start listening…";
 }
 
 /** Fill [el] with the book's progress, and keep it current (every few seconds) while it's on screen. */
 export function showProgress(bookId: string, el: HTMLElement, first?: DesktopBook, onText?: (t: string) => void) {
   const draw = (p: DesktopBook | undefined) => {
     if (!p) { el.textContent = "Not sent to the desktop yet"; return; }
-    const st = stageOf(p);
     const text = overallText(p);
-    el.replaceChildren(...(st && p.running ? [stageBar(st.label, st.frac)] : []), h("div", {}, text));
+    el.replaceChildren(bookBar(p), h("div", {}, text));
     onText?.(text);
   };
   let first_ = true; // the first look happens even before [el] is on the page

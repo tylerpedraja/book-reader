@@ -14,7 +14,7 @@ import os from "node:os";
 import crypto from "node:crypto";
 import { spawn, execFileSync, type ChildProcess } from "node:child_process";
 import { PodRunner } from "./pod.ts";
-import { attribute, findSpeech, knownSpeakers, speakerStretches, writesSpeechUnquoted, type Quote } from "./speakers.ts";
+import { attribute, findSpeech, knownSpeakers, quotesIn, ServiceStopped, speakerStretches, writesSpeechUnquoted, type Quote } from "./speakers.ts";
 import { DIRECTOR, directionRequest, parseDirections, cutIntoStretches, findCharacter, type Character, type Stretch } from "../src/direction.ts";
 
 /* ---------- settings ---------- */
@@ -72,6 +72,7 @@ interface Book {
   stamp?: string;            // how its audio was made (RENDER_STAMP)
   error?: string;
   note?: string;             // something worth knowing that isn't an error (e.g. how voices were made)
+  sample?: number;           // a try first: only this many characters of text from where the reader is, then it pauses
   podUsd?: number;           // what RunPod pods have cost for this book, roughly
   speechUsd?: number;        // what Gemini has cost for finding who says what
   castFound?: boolean;       // the whole book was read for its cast before starting (so voices can be picked first)
@@ -109,6 +110,15 @@ const clipFile = (b: Book, i: number) => path.join(dirOf(b.id), "clips", `${i}.m
 const isDone = (b: Book, i: number) => fs.existsSync(clipFile(b, i));
 /** The order paragraphs are made in: from the reader's place to the end, then the start. */
 const order = (b: Book) => [...Array(b.chunks.length).keys()].map((k) => (k + b.startAt) % b.chunks.length);
+/** What's to be made now: the book from where the reader is, or for a sample only its first stretch. */
+function wanted(b: Book) {
+  const all = order(b);
+  if (!b.sample) return all;
+  let chars = 0, n = 0;
+  while (n < all.length && chars < b.sample) chars += b.chunks[all[n++]].text.length;
+  return all.slice(0, n);
+}
+const SAMPLE_CHARS = 9000; // about 10 minutes heard
 /** What the desktop is doing for a book right now, for the phone's progress bar (not saved): reading the book
  *  for its characters, renting a GPU, working out how each line is performed, or making the audio. done/total
  *  count paragraphs in the stretch being worked on; since is when the step began (for the ones with no count). */
@@ -116,12 +126,48 @@ interface Stage { step: "cast" | "gpu" | "direct" | "voice"; done: number; total
 const stages = new Map<string, Stage>();
 const setStage = (b: Book, step: Stage["step"], total = 0) => stages.set(b.id, { step, done: 0, total, since: Date.now() });
 const stageDone = (b: Book, done: number) => { const st = stages.get(b.id); if (st) st.done = done; };
+/* When listening can start: how fast audio is being made (characters of text a minute, over the last while) against
+ * how fast it's heard (about 150 words, 900 characters, a minute). Faster than listening: a couple of minutes ahead
+ * is enough. Slower: enough ahead that listening from here to the end never catches up with it. */
+const LISTEN_CPM = 900, BUFFER_CHARS = 2 * LISTEN_CPM;
+const madeSamples = new Map<string, { t: number; chars: number }[]>(); // per book: characters made by then
+const madeChars = (b: Book) => b.chunks.reduce((n, c, i) => n + (isDone(b, i) ? c.text.length : 0), 0);
+setInterval(() => {
+  for (const b of books.values()) {
+    if (!b.running) { madeSamples.delete(b.id); continue; }
+    const list = madeSamples.get(b.id) ?? [];
+    list.push({ t: Date.now(), chars: madeChars(b) });
+    while (list.length > 2 && Date.now() - list[0].t > 20 * 60e3) list.shift();
+    madeSamples.set(b.id, list);
+  }
+}, 30e3).unref();
+/** Characters made a minute lately, once there's a few minutes of it making audio (not renting or setting up). */
+function makeRate(b: Book) {
+  const list = madeSamples.get(b.id) ?? [];
+  // from just before audio started coming (renting and setting up aren't making speed)
+  const first = list.find((x, k) => list[k + 1] && list[k + 1].chars > x.chars), last = list.at(-1);
+  if (!first || !last || last.t - first.t < 3 * 60e3 || last.chars <= first.chars) return undefined;
+  return (last.chars - first.chars) / ((last.t - first.t) / 60e3);
+}
+
 function progress(b: Book) {
   const done = b.chunks.reduce((n, _, i) => n + (isDone(b, i) ? 1 : 0), 0);
   // how far it has made, without a gap, from where the reader is
-  let ahead = 0;
-  for (const i of order(b)) { if (!isDone(b, i)) break; ahead++; }
-  return { id: b.id, title: b.title, stamp: RENDER_STAMP, total: b.chunks.length, done, readyFrom: b.startAt, readyTo: (b.startAt + ahead) % Math.max(1, b.chunks.length), aheadCount: ahead, running: b.running, error: b.error, note: b.note, stage: b.running || stages.get(b.id)?.step === "cast" ? stages.get(b.id) : undefined };
+  let ahead = 0, aheadChars = 0;
+  for (const i of order(b)) { if (!isDone(b, i)) break; ahead++; aheadChars += b.chunks[i].text.length; }
+  const totalChars = Math.max(1, b.chunks.reduce((n, c) => n + c.text.length, 0)), made = madeChars(b);
+  const rate = makeRate(b);
+  // characters ahead of the reader needed to listen without waiting (undefined: not known yet)
+  let need: number | undefined;
+  if (made >= totalChars) need = 0;
+  else if (rate) need = BUFFER_CHARS + (rate >= LISTEN_CPM ? 0 : (totalChars - made) * (1 - rate / LISTEN_CPM));
+  const listen = need === undefined ? undefined : {
+    ready: aheadChars >= need,
+    at: Math.min(1, (made + Math.max(0, need - aheadChars)) / totalChars), // the book made by when it can start
+    inMin: rate && aheadChars < need ? Math.ceil((need - aheadChars) / rate) : 0,
+  };
+  return { id: b.id, title: b.title, stamp: RENDER_STAMP, total: b.chunks.length, done, made: made / totalChars, listen,
+    readyFrom: b.startAt, readyTo: (b.startAt + ahead) % Math.max(1, b.chunks.length), aheadCount: ahead, running: b.running, error: b.error, note: b.note, sample: !!b.sample, stage: b.running || stages.get(b.id)?.step === "cast" ? stages.get(b.id) : undefined };
 }
 
 /* ---------- where the GPU work runs: a rented RunPod pod, started and deleted per run ---------- */
@@ -187,12 +233,22 @@ function speechChat(b: Book) {
       });
       const j = (await r.json().catch(() => ({}))) as { candidates?: { content?: { parts?: { text?: string }[] } }[]; usageMetadata?: Record<string, number>; error?: { message?: string } };
       if ((r.status === 429 || r.status >= 500) && attempt < 4) { await sleep(5000 * 2 ** attempt); continue; }
+      if (r.status >= 400 && r.status < 500 && r.status !== 429) throw new ServiceStopped(`Gemini on this computer: ${j.error?.message ?? r.status}`);
       if (!r.ok) throw new Error(`Gemini: ${j.error?.message ?? r.status}`);
       const u = j.usageMetadata ?? {};
       b.speechUsd = (b.speechUsd ?? 0) + ((u.promptTokenCount ?? 0) * SPEECH_PRICE.input + ((u.candidatesTokenCount ?? 0) + (u.thoughtsTokenCount ?? 0)) * SPEECH_PRICE.output) / 1e6;
       return j.candidates?.[0]?.content?.parts?.map((p) => p.text ?? "").join("") ?? "";
     }
   };
+}
+
+/** One tiny question to Gemini before a GPU is rented: throws ServiceStopped if it won't answer. Remembered for 10 minutes. */
+let speechOkAt = 0;
+async function speechReady() {
+  if (!geminiApiKey() || Date.now() - speechOkAt < 10 * 60e3) return;
+  const probe: Book = { speechUsd: 0 } as Book;
+  await speechChat(probe)("Reply with JSON only.", 'Reply {"ok":true}', 20, { type: "object", properties: { ok: { type: "boolean" } } });
+  speechOkAt = Date.now();
 }
 
 const MARKS_SCHEMA = { type: "object", required: ["cast", "p"], properties: {
@@ -389,15 +445,13 @@ async function direct(b: Book, list: number[], stop: () => boolean, quiet = fals
     const paras = b.chunks.map((c) => c.text);
     let said = new Map<string, string>();
     let spans: Map<number, Quote[]> | undefined;
+    // If it can't be asked, nothing here is saved (the book stops and these are directed again): a guess of
+    // "all narration" would have the narrator read everyone's lines, flatly.
     if (unquoted.get(b.id) ?? (unquoted.set(b.id, writesSpeechUnquoted(paras)), unquoted.get(b.id))) {
-      spans = new Map();
-      try { ({ spans, said } = await findSpeech(speechChat(b), { title: b.title, paras, from: batch[0], to: batch[batch.length - 1] + 1, cast: people(), log })); }
-      catch (e) { log("speech finder failed, reading it as narration:", e); }
+      ({ spans, said } = await findSpeech(speechChat(b), { title: b.title, paras, from: batch[0], to: batch[batch.length - 1] + 1, cast: people(), log }));
     } else {
-      try {
-        said = await attribute(speechChat(b), { title: b.title, paras, from: batch[0], to: batch[batch.length - 1] + 1, cast: people(),
-          known: knownSpeakers(paras, dirs, batch[0] - 40, batch[0]), log });
-      } catch (e) { log("speakers failed, keeping the director's:", e); }
+      said = await attribute(speechChat(b), { title: b.title, paras, from: batch[0], to: batch[batch.length - 1] + 1, cast: people(),
+        known: knownSpeakers(paras, dirs, batch[0] - 40, batch[0]), log });
     }
     // anyone who speaks without a voice gets one (or is matched to someone already cast) before a word is voiced
     const unknown = [...new Set([...said.values(), ...marks.flat().map((m) => m.speaker ?? "")].filter((s) => s && !/^narrat/i.test(s) && !who(cast, s)))];
@@ -424,6 +478,44 @@ async function direct(b: Book, list: number[], stop: () => boolean, quiet = fals
     writeJson(directionsFile(b), dirs);
     writeJson(castFile(b), cast);
   }
+}
+
+/** Paragraphs made as all narration that may not be (directed while the speech pass couldn't be asked): asked again,
+ *  Gemini only, and the ones where someone does speak are directed and voiced again. The rest are kept as made. */
+const rechecking = new Set<string>();
+async function recheckSpeakers(b: Book) {
+  if (rechecking.has(b.id)) return;
+  rechecking.add(b.id);
+  try {
+    const paras = b.chunks.map((c) => c.text);
+    const dirs = readJson<Record<number, Stretch[]>>(directionsFile(b), {});
+    const cast = readJson<Cast>(castFile(b), { people: [], aliases: {} });
+    const flat = Object.keys(dirs).map(Number).filter((i) => dirs[i].every((s) => s.speaker === "narrator") && /\w/.test(paras[i])).sort((x, y) => x - y);
+    const redo: number[] = [];
+    if (unquoted.get(b.id) ?? (unquoted.set(b.id, writesSpeechUnquoted(paras)), unquoted.get(b.id))) {
+      b.note = `Checking who speaks in ${flat.length} paragraphs read as narration…`;
+      // runs of neighbouring paragraphs, asked together
+      for (let k = 0; k < flat.length;) {
+        let e = k;
+        while (e + 1 < flat.length && flat[e + 1] === flat[e] + 1 && e - k < 60) e++;
+        const { spans } = await findSpeech(speechChat(b), { title: b.title, paras, from: flat[k], to: flat[e] + 1, cast: cast.people, log });
+        for (const [p, qs] of spans) if (qs.length) redo.push(p);
+        k = e + 1;
+        if (k % 200 < 60) log(`${b.title}: checked ${k} of ${flat.length}; ${redo.length} have someone speaking`);
+      }
+    } else redo.push(...flat.filter((i) => quotesIn(paras[i]).length)); // a quote read by the narrator: certainly wrong
+    const now = readJson<Record<number, Stretch[]>>(directionsFile(b), {});
+    for (const i of redo) { delete now[i]; fs.rmSync(clipFile(b, i), { force: true }); }
+    writeJson(directionsFile(b), now);
+    log(`${b.title}: ${redo.length} of ${flat.length} narration-only paragraphs have someone speaking; made again (spent $${(b.speechUsd ?? 0).toFixed(2)} on speech so far)`);
+    b.note = undefined;
+    if (redo.length) { b.version++; b.running = true; b.error = undefined; }
+    saveBook(b);
+    void work();
+  } catch (e) {
+    log("recheck failed:", e);
+    b.note = undefined; b.error = `Checking who speaks stopped: ${e instanceof Error ? e.message : e}`; saveBook(b);
+  } finally { rechecking.delete(b.id); }
 }
 
 /* ---------- the voice (voice_worker.py on the pod, talked to over ssh) ---------- */
@@ -773,15 +865,20 @@ async function work() {
   busy = true;
   try {
     for (;;) {
-      const b = [...books.values()].find((x) => x.running && order(x).some((i) => !isDone(x, i)));
+      // a sample made: it pauses there, for a listen before the rest
+      for (const x of books.values()) if (x.running && x.sample && wanted(x).every((i) => isDone(x, i))) {
+        x.running = false; x.note = "Sample made: listen from here, then Generate the rest."; saveBook(x); log(`${x.title}: sample made`);
+      }
+      const b = [...books.values()].find((x) => x.running && wanted(x).some((i) => !isDone(x, i)));
       if (!b) break;
       const v = b.version;
       const stop = () => !b.running || b.version !== v;
       lastPodBook = b;
       try {
+        await speechReady(); // before a GPU is rented for nothing
         // parts in listening order: the first short, so listening starts soon, the next a little longer, then about an
         // hour of reading at a go. Each next part is directed while this one is voiced, so the voice never waits on it.
-        const pending = order(b).filter((i) => !isDone(b, i));
+        const pending = wanted(b).filter((i) => !isDone(b, i));
         const made = b.chunks.length - pending.length;
         const cut = (from: number, size: number) => {
           const part: number[] = [];
@@ -808,6 +905,8 @@ async function work() {
         b.error = e instanceof Error ? e.message : String(e);
         await stopWorker();
         await releasePod(b);
+        // the speech service won't answer (credits, key): no use renting pod after pod; stopped until it's fixed
+        if (e instanceof ServiceStopped) { b.running = false; b.error = `Stopped. ${b.error}. Fix it, then tap Resume.`; failures.delete(b.id); saveBook(b); continue; }
         // keeps failing: stop, so a broken setup can't rent pod after pod
         const n = (failures.get(b.id) ?? 0) + 1;
         failures.set(b.id, n);
@@ -902,7 +1001,14 @@ ${row("Desktop address", addr)}${row("Desktop code", cfg.token)}`);
     if (!b) return json(res, 404, { error: "this book isn't on the desktop" }, cors);
     if (req.method === "GET" && parts.length === 2) return json(res, 200, progress(b), cors);
     if (req.method === "POST" && (parts[2] === "start" || parts[2] === "pause")) {
-      b.running = parts[2] === "start"; b.error = undefined; saveBook(b); void work();
+      b.running = parts[2] === "start"; b.error = undefined;
+      if (b.running) { b.sample = url.searchParams.get("sample") ? SAMPLE_CHARS : undefined; if (!b.sample) b.note = undefined; }
+      saveBook(b); void work();
+      return json(res, 200, progress(b), cors);
+    }
+    if (req.method === "POST" && parts[2] === "recheck" && parts.length === 3) {
+      if (b.running) return json(res, 409, { error: "pause the book first" }, cors);
+      void recheckSpeakers(b);
       return json(res, 200, progress(b), cors);
     }
     if (req.method === "DELETE" && parts.length === 2) {

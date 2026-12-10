@@ -717,7 +717,7 @@ test("desktop audiobook: generate (characters, a voice each, try another), made 
   });
   const sent: { chunks: { text: string; pause: number }[]; startAt: number; run: boolean }[] = [];
   const headers: Record<string, string>[] = [];
-  let asks = 0, starts = 0, voicesAsked = 0, lists = 0;
+  let asks = 0, starts = 0, voicesAsked = 0, lists = 0, startQuery = "?";
   const more: string[] = [];
   const picks: [string, number][] = [];
   const people = [
@@ -734,7 +734,7 @@ test("desktop audiobook: generate (characters, a voice each, try another), made 
     const url = new URL(r.url());
     // not started: nothing made; started: voicing a stretch, 6 of its 8 paragraphs done
     const progress = starts
-      ? { id: "x", title: "t", total: 40, done: 3, readyFrom: 0, aheadCount: 3, running: true, stage: { step: "voice", done: 6, total: 8, since: Date.now() } }
+      ? { id: "x", title: "t", total: 40, done: 3, made: 0.1, listen: { ready: false, at: 0.3, inMin: 12 }, readyFrom: 0, aheadCount: 3, running: true, stage: { step: "voice", done: 6, total: 8, since: Date.now() } }
       : { id: "x", title: "t", total: 40, done: 0, readyFrom: 0, aheadCount: 0, running: false };
     if (r.method() === "PUT") { sent.push(JSON.parse(r.postData()!)); return route.fulfill({ json: progress }); }
     if (url.pathname.endsWith("/cast/find")) return route.fulfill({ json: { people } });
@@ -744,7 +744,7 @@ test("desktop audiobook: generate (characters, a voice each, try another), made 
       if (lists++ >= 0) people.forEach((p) => { if (!p.choices) Object.assign(p, { choices: 1, picked: 0, making: false }); });
       return route.fulfill({ json: { people } });
     }
-    if (url.pathname.endsWith("/start")) { starts++; return route.fulfill({ json: progress }); }
+    if (url.pathname.endsWith("/start")) { starts++; startQuery = url.search; return route.fulfill({ json: progress }); }
     const who = (n: string) => people.find((p) => p.name === decodeURIComponent(n))!;
     const m = url.pathname.match(/\/cast\/([^/]+)\/more$/);
     if (m) { const p = who(m[1]); more.push(`${p.name}:${url.searchParams.get("n")}`); p.choices++; return route.fulfill({ json: { person: p } }); }
@@ -848,17 +848,24 @@ test("desktop audiobook: generate (characters, a voice each, try another), made 
   expect(sent).toHaveLength(1); // not sent again
   expect(starts).toBe(0);
 
+  // a try first is offered (about 10 minutes from here); Generate Audiobook makes the whole book
+  await expect(setup.getByRole("button", { name: "Try 10 minutes first" })).toBeVisible();
   // Generate Audiobook: starts it on the desktop, closes, and reads; how far it's got shows in the read-aloud bar
   await setup.getByRole("button", { name: "Generate Audiobook" }).click();
   await expect(setup).toHaveCount(0);
   expect(starts).toBe(1);
+  expect(startQuery).toBe("");
   await expect(page.getByText(/desktop is still making this part/)).toBeVisible();
   await expect(frame.locator(".tts-current")).toHaveText("The Keeper", { timeout: 10_000 });
   await expect(frame.locator(".tts-current")).toContainText("Maren Holt", { timeout: 10_000 });
-  await expect(page.locator(".listen-bar").getByRole("button", { name: "Audiobook generated: 7%" })).toBeVisible();
+  await expect(page.locator(".listen-bar").getByRole("button", { name: "Audiobook generated: 10%" })).toBeVisible();
   // the voices button on the read-aloud bar: the step it's on, and the character voices again
   await page.locator(".listen-bar").getByRole("button", { name: "Voices" }).click();
-  await expect(page.getByRole("progressbar", { name: "Generating performance audio" })).toHaveAttribute("aria-valuenow", "75");
+  // one bar for the whole book, with a mark where listening can start
+  await expect(page.getByRole("progressbar")).toHaveCount(1);
+  await expect(page.getByRole("progressbar", { name: "Audiobook made" })).toHaveAttribute("aria-valuenow", "10");
+  await expect(page.locator(".stage-mark")).toHaveAttribute("style", /left:\s*30%/);
+  await expect(page.getByText("You can start listening in about 12 min (at the mark)")).toBeVisible();
   await page.getByRole("button", { name: "Character voices" }).click();
   await expect(setup.locator(".bill").first()).toBeVisible();
   await expect(setup.getByRole("button", { name: "Done", exact: true })).toBeVisible();
@@ -1312,9 +1319,19 @@ test("quick prompts: summarize the page and explain it simply; quote part of an 
 test("characters: read part by part (nothing later in a request), shown only up to where you are, and from a highlighted name", async ({ page }, info) => {
   test.skip(info.project.name !== "iphone", "one screen size is enough");
   const errors = watchErrors(page);
-  const bodies: string[] = [];
+  const bodies: string[] = [], summaries: string[] = [];
+  let garbled = 0;
   await page.route("**/v1beta/interactions", async (route) => {
     const body = JSON.stringify(route.request().postDataJSON());
+    // a character's story so far, written from the notes read up to here
+    if (body.includes("For each character write")) {
+      summaries.push(body);
+      return route.fulfill({ contentType: "application/json", body: JSON.stringify({ status: "completed", output_text: JSON.stringify({ people: [
+        { name: "Maren Holt", about: "The main character, keeper of the Gull Point light. She has just learned of her brother's death from a solicitor's letter, and is shaken." },
+        { name: "Tobias", about: "A ferryman who brings Maren her letters." }] }) }) });
+    }
+    // the first reply about the second chapter is garbled (it once stopped the whole book): tried again
+    if (body.includes("Pip") && garbled === 0 && ++garbled) return route.fulfill({ contentType: "application/json", body: JSON.stringify({ status: "completed", output_text: "> not json" }) });
     bodies.push(body);
     const part = (/<part>\\n([\s\S]*?)\\n<\/part>/.exec(body)?.[1] ?? "");
     const people = [];
@@ -1362,7 +1379,18 @@ test("characters: read part by part (nothing later in a request), shown only up 
   await sheet.getByRole("button", { name: /Maren Holt/ }).click();
   await expect(sheet.getByRole("heading", { name: "Maren Holt" })).toBeVisible();
   await expect(sheet.getByText("Also called Maren")).toBeVisible();
-  await expect(sheet.getByText("Read a letter from a solicitor")).toBeVisible();
+  // who she is in the story so far, written once for everyone from what's been read (and only that); no chapter-by-chapter list
+  await expect(sheet.getByText(/The main character, keeper of the Gull Point light/)).toBeVisible();
+  expect(summaries).toHaveLength(1);
+  expect(summaries[0]).toContain("Read a letter from a solicitor");
+  expect(summaries[0]).toMatch(/Maren Holt.*in \d+ of the \d+ parts read/);
+  for (const later of ["Pip", "Silas", "Philippa"]) expect(summaries[0]).not.toContain(later);
+  await expect(sheet.getByText("Chapter by chapter")).toHaveCount(0);
+  // the list shows each one's first sentence
+  await sheet.getByRole("button", { name: "All characters" }).click();
+  await expect(sheet.getByText("A ferryman who brings Maren her letters.")).toBeVisible();
+  expect(summaries).toHaveLength(1); // kept, not written again
+  expect(garbled).toBe(1);
   await sheet.getByRole("button", { name: "Close" }).click();
 
   // hold on "Maren" in the book: Who's this opens her entry
