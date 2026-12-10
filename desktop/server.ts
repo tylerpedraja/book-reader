@@ -2,8 +2,8 @@
 // (pod.ts) and works through them there: the director (llama.cpp), who says each line (speakers.ts)
 // and the voice (Chatterbox, in voice_worker.py). Nothing heavy runs on this computer. The phone
 // streams the finished paragraphs back as they're made. A new character's description goes to
-// ElevenLabs Voice Design once, to get their voice sample (key in the ELEVENLABS_API_KEY user
-// variable; without it, or if refused, the narrator reads that character's lines).
+// Gemini once, to get their voice sample (a built-in Gemini voice performing their description; key in the
+// GEMINI_API_KEY user variable; without it the narrator reads that character's lines).
 //
 // Run: node desktop/server.ts   (Node 24+; settings in %USERPROFILE%\book-reader-local\config.json)
 // It listens on 127.0.0.1 only; `tailscale serve` puts it on your private network over HTTPS.
@@ -185,7 +185,7 @@ const MARKS_SCHEMA = { type: "object", required: ["cast", "p"], properties: {
   p: { type: "array", items: { type: "array", items: { type: "object", required: ["at", "speaker", "style", "level", "pace", "pause_after"], properties: {
     at: { type: "string" }, speaker: { type: "string" }, style: { type: "string" }, level: { type: "integer", minimum: 1, maximum: 5 },
     pace: { enum: ["slow", "normal", "fast"] }, pause_after: { enum: ["none", "beat", "long"] } } } } } } };
-// How a character is described: rich enough for a voice designer (ElevenLabs) to get their age, accent and manner right
+// How a character is described: rich enough for a voice (Gemini) to get their age, accent and manner right
 const VOICE_WORDS = "25 to 45 words fixing how they always sound. Always start with sex, a specific age true to the book (a mother of grown children is not young) and where they are from with their accent, in this form: \"Female, about forty-five, from southern England, refined English gentry accent.\" (or \"Male, about thirty, from Glasgow, working-class Glaswegian accent.\"); then their pitch, texture, temperament and how they talk";
 // The shared director, plus what the desktop voice can also do: pace and pauses
 const DESKTOP_DIRECTOR = (() => {
@@ -323,99 +323,75 @@ function ask(msg: object): Promise<WorkerReply> {
 const voicesDir = (b: Book) => path.join(dirOf(b.id), "voices");
 const voiceFile = (b: Book, name: string) => path.join(voicesDir(b), `${name.replace(/[^\w.-]+/g, "_").toLowerCase()}.wav`);
 
-let elevenKey: string | undefined | null = null; // null: not looked up yet
-function elevenLabsKey() {
-  if (elevenKey !== null) return elevenKey;
-  elevenKey = process.env.ELEVENLABS_API_KEY?.trim() || undefined;
-  // set as a Windows user variable after this window opened: read it from there (never logged)
-  if (!elevenKey && process.platform === "win32") {
-    try { elevenKey = execFileSync("powershell", ["-NoProfile", "-Command", "[Environment]::GetEnvironmentVariable('ELEVENLABS_API_KEY','User')"], { encoding: "utf8" }).trim() || undefined; } catch { /* none */ }
-  }
-  return elevenKey;
-}
-let elevenRefused = ""; // why ElevenLabs said no (e.g. needs a paid plan); then the narrator reads new characters for the rest of this run
-
-const RECORDING = "Recorded close to a good studio microphone for an audiobook: clean, dry, full and natural sound, no reverb, no music, no radio, phone or vintage effect.";
-// what every designed voice says in its sample: the same plain lines for everyone, so the choices can be
+// what every voice says in its sample: the same plain lines for everyone, so the choices can be
 // compared side by side and nothing from the book is given away
 const SAMPLE_TEXT = "Well, I suppose we shall have to see what happens. I can't say I mind very much either way, though I would rather know sooner than later. Is anyone else coming with us this afternoon, or is it only the two of us after all?";
-class Blocked extends Error {}
-let elevenBusyUntil = 0; // after "too many requests", ElevenLabs is left alone for a while (the book carries on)
-/** ElevenLabs Voice Design: three takes on a description, saved as [dir]/<n>.mp3 after any already there.
- *  Returns the files (relative to HOME). Throws Blocked if it won't design this person (e.g. a child). */
-async function designVoices(voice: string, dir: string): Promise<string[]> {
-  const key = elevenLabsKey();
-  if (!key) throw new Error("no ElevenLabs key");
-  if (elevenRefused) throw new Error(`ElevenLabs: ${elevenRefused}`);
-  if (Date.now() < elevenBusyUntil) throw new Error("ElevenLabs is busy (too many requests); try again in a few minutes");
-  // Naming the book gets the prompt blocked ("doesn't follow our safety guidelines"), so the description goes alone
-  // ...and every voice asks for the same recording, so the cast sounds like one studio
-  const desc = `${voice.replace(/\.?\s*$/, "")}. ${RECORDING}`.slice(0, 1000);
-  type Reply = { previews?: { audio_base_64: string }[]; detail?: { message?: string; status?: string; code?: string } | string };
-  let r: Response | undefined, j: Reply = {};
-  // "too many requests": wait and ask again (ElevenLabs allows only a few designs at once)
-  // (kept under a minute in all: the phone's picker waits on this)
-  for (let attempt = 0; attempt < 4; attempt++) {
-    r = await fetch("https://api.elevenlabs.io/v1/text-to-voice/design", {
-      method: "POST", headers: { "xi-api-key": key, "content-type": "application/json" },
-      body: JSON.stringify({ voice_description: desc, text: SAMPLE_TEXT, model_id: "eleven_multilingual_ttv_v2" }),
-    });
-    j = (await r.json().catch(() => ({}))) as Reply;
-    if (r.status !== 429 || attempt === 3) break;
-    const d = typeof j.detail === "object" ? j.detail : undefined;
-    log(`ElevenLabs: too many requests (${d?.status ?? ""}: ${d?.message ?? j.detail ?? ""}), trying again in ${5 * 2 ** attempt} s`);
-    await sleep(5000 * 2 ** attempt);
-  }
-  if (r!.status === 429) { elevenBusyUntil = Date.now() + 10 * 60e3; throw new Error("ElevenLabs is busy (too many requests); try again in a few minutes"); }
-  if (!r!.ok || !j.previews?.length) {
-    const d = typeof j.detail === "object" ? j.detail : undefined;
-    const why = typeof j.detail === "string" ? j.detail : d?.message ?? `HTTP ${r!.status}`;
-    // the account can't do it (no key, no paid plan, out of credits): stop asking for the rest of this run
-    if (r!.status === 401 || r!.status === 402 || (r!.status === 403 && d?.status !== "blocked_generation")) elevenRefused = why;
-    throw d?.status === "blocked_generation" ? new Blocked(`ElevenLabs: ${why}`) : new Error(`ElevenLabs: ${why}`);
-  }
-  fs.mkdirSync(dir, { recursive: true });
-  let n = fs.readdirSync(dir).filter((f) => /^\d+\.mp3$/.test(f)).length;
-  return j.previews.map((p) => {
-    const f = path.join(dir, `${++n}.mp3`);
-    fs.writeFileSync(f, Buffer.from(p.audio_base_64, "base64"));
-    return path.relative(HOME, f).replace(/\\/g, "/");
-  });
-}
-
-/** Stock voices: a few general young-adult voices, made once and shared by every book, for characters
- *  ElevenLabs won't design. Not based on any character; offered by sex. */
-const STOCK: Record<"female" | "male", string[]> = {
-  female: [
-    "Female, about twenty, from southern England, educated English accent. Light, bright and youthful voice, quick and lively.",
-    "Female, about twenty, from the English Midlands, soft regional accent. Gentle, slightly breathy young voice, a little shy.",
-    "Female, about twenty, from London, clear modern English accent. Bold, energetic young voice, laughs easily.",
-  ],
-  male: [
-    "Male, about twenty, from southern England, educated English accent. Light, clear young voice, earnest and quick.",
-    "Male, about twenty, from northern England, warm regional accent. Friendly, easygoing young voice.",
-    "Male, about twenty, from London, clear modern English accent. Lively, cheeky young voice, quick to joke.",
-  ],
+const VOICE_MODEL = "gemini-3.8-flash-tts";
+/** Gemini's built-in voices, by sex and how old they sound, in the order they're offered. */
+const GEMINI_VOICES = {
+  female: { young: ["Leda", "Zephyr", "Achernar", "Laomedeia"], adult: ["Kore", "Aoede", "Despina", "Callirrhoe", "Erinome", "Autonoe"], old: ["Sulafat", "Gacrux", "Vindemiatrix", "Pulcherrima"] },
+  male: { young: ["Puck", "Achird", "Zubenelgenubi", "Umbriel"], adult: ["Iapetus", "Orus", "Charon", "Enceladus", "Schedar", "Sadaltager", "Rasalgethi"], old: ["Algenib", "Alnilam", "Sadachbia", "Fenrir"] },
 };
-/** The stock voices for a character's sex (made on first use), relative to HOME. */
-async function stockVoices(c: Character) {
-  const sex = /^\W*male\b/i.test(c.voice) ? "male" : "female";
-  const dir = path.join(HOME, "voices", "stock");
+const NUMBERS = "zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen".split(" ");
+const TENS = "_ _ twenty thirty forty fifty sixty seventy eighty ninety".split(" ");
+/** The age in "Female, about forty-five, ..." (words or digits). */
+function ageIn(text: string) {
+  const m = /\b(?:about|around|aged|age) (\d+|[a-z]+(?:-[a-z]+)?)/.exec(text);
+  if (!m) return undefined;
+  if (/^\d+$/.test(m[1])) return Number(m[1]);
+  const [a, b] = m[1].split("-");
+  const t = TENS.indexOf(a), u = NUMBERS.indexOf(b ?? a);
+  return t > 1 ? t * 10 + (b ? Math.max(0, NUMBERS.indexOf(b)) : 0) : u >= 0 ? u : undefined;
+}
+/** The voices to try for a description, best fit first: its age group, then grown-ups, then the rest. */
+function voicesFor(desc: string) {
+  const v = GEMINI_VOICES[/^\W*male\b/i.test(desc) ? "male" : "female"];
+  const head = desc.slice(0, 80).toLowerCase();
+  const age = ageIn(head);
+  const young = /\b(child|boy|girl|teen\w*|toddler|baby)\b/.test(head) || (age !== undefined && age < 18);
+  const old = /\b(elderly|old (?:wo)?man)\b/.test(head) || (age !== undefined && age >= 60);
+  return young ? [...v.young, ...v.adult, ...v.old] : old ? [...v.old, ...v.adult, ...v.young] : [...v.adult, ...v.young, ...v.old];
+}
+/** Three takes on a description, each a different Gemini voice performing it, saved as [dir]/<n>-<voice>.wav
+ *  after any already there (so "three more" gives three voices not offered yet). Voices in [taken] (other
+ *  characters') come last, so the cast sounds different. Returns the files (relative to HOME). */
+async function designVoices(desc: string, dir: string, taken = new Set<string>()): Promise<string[]> {
+  const key = geminiApiKey();
+  if (!key) throw new Error("no Gemini key (GEMINI_API_KEY)");
   fs.mkdirSync(dir, { recursive: true });
+  const have = fs.readdirSync(dir).filter((f) => /^\d+-\w+\.wav$/.test(f));
+  const used = new Set(have.map((f) => f.replace(/^\d+-|\.wav$/g, "")));
+  const fit = voicesFor(desc).filter((v) => !used.has(v));
+  const next = [...fit.filter((v) => !taken.has(v)), ...fit.filter((v) => taken.has(v))].slice(0, 3);
+  if (!next.length) throw new Error("every Gemini voice has been offered for this character");
+  let n = have.length;
   const out: string[] = [];
-  for (let n = 0; n < STOCK[sex].length; n++) {
-    const wav = path.join(dir, `${sex}-${n + 1}.wav`);
-    if (!fs.existsSync(wav)) {
-      if (out.length && Date.now() < elevenBusyUntil) continue; // can't make more now: offer the ones there are
-      const tmp = path.join(dir, `tmp-${sex}-${n + 1}`);
-      let first: string;
-      try { [first] = await designVoices(STOCK[sex][n], tmp); }
-      catch (e) { if (out.length) { log(`stock voice ${sex}-${n + 1}:`, e instanceof Error ? e.message : e); continue; } throw e; }
-      await run(cfg.ffmpeg, ["-y", "-loglevel", "error", "-i", path.join(HOME, first), "-ar", "24000", "-ac", "1", wav]);
-      fs.rmSync(tmp, { recursive: true, force: true });
+  for (const voice of next) {
+    let data: string | undefined;
+    for (let attempt = 0; ; attempt++) {
+      const r = await fetch("https://generativelanguage.googleapis.com/v1beta/interactions", {
+        method: "POST", headers: { "content-type": "application/json", "x-goog-api-key": key },
+        body: JSON.stringify({
+          model: VOICE_MODEL, store: false,
+          input: [{ type: "user_input", content: [{ type: "text", text: SAMPLE_TEXT,
+            annotations: [{ type: "speech_metadata", style: `Spoken as this person: ${desc.replace(/\.?\s*$/, "")}. Clean, close studio audiobook recording.` }] }] }],
+          response_format: { type: "audio" },
+          generation_config: { speech_config: [{ voice }] },
+        }),
+      });
+      type Step = { type?: string; content?: { type?: string; data?: string }[] };
+      const j = (await r.json().catch(() => ({}))) as { steps?: Step[]; error?: { message?: string } };
+      if ((r.status === 429 || r.status >= 500) && attempt < 3) { await sleep(5000 * 2 ** attempt); continue; }
+      if (!r.ok) throw new Error(`Gemini voice: ${j.error?.message ?? r.status}`);
+      data = (j.steps ?? []).filter((s) => s.type === "model_output").flatMap((s) => s.content ?? []).filter((c) => c.type === "audio" && c.data).pop()?.data;
+      break;
     }
-    out.push(path.relative(HOME, wav).replace(/\\/g, "/"));
+    if (!data) { log(`Gemini voice ${voice}: no audio in the reply`); continue; }
+    const f = path.join(dir, `${++n}-${voice}.wav`); // 24 kHz mono, what the voice worker wants
+    fs.writeFileSync(f, Buffer.from(data, "base64"));
+    out.push(path.relative(HOME, f).replace(/\\/g, "/"));
   }
+  if (!out.length) throw new Error("Gemini made no voice");
   return out;
 }
 
@@ -437,22 +413,15 @@ async function pickVoice(b: Book, name: string, n: number) {
   ch.picked = n;
   writeJson(choicesFile(b), all);
 }
-/** Three more choices for a character: designed, or (if ElevenLabs won't, as for children) the stock voices. */
-async function moreVoices(b: Book, c: Character): Promise<string | undefined> {
+/** Three more choices for a character: three Gemini voices not offered to them yet, each performing their description. */
+async function moreVoices(b: Book, c: Character) {
   const all = readJson<Record<string, Choices>>(choicesFile(b), {});
   const ch = all[c.name] ?? { files: [], picked: -1 };
-  let note: string | undefined;
-  try { ch.files.push(...await designVoices(c.voice, choicesDir(b, c.name))); }
-  catch (e) {
-    if (!(e instanceof Blocked)) throw e;
-    const stock = (await stockVoices(c)).filter((f) => !ch.files.includes(f));
-    if (!stock.length) throw new Error("ElevenLabs won't design this voice (it refuses anyone under 18), and every stock voice is already here");
-    ch.files.push(...stock);
-    note = "ElevenLabs won't design this voice (it refuses anyone under 18), so these are stock voices";
-  }
+  // the Gemini voice in each other character's picked file (".../2-Kore.wav")
+  const taken = new Set(Object.entries(all).filter(([k, v]) => k !== c.name && v.files[v.picked]).map(([, v]) => v.files[v.picked].replace(/^.*\d+-|\.wav$/g, "")));
+  ch.files.push(...await designVoices(c.voice, choicesDir(b, c.name), taken));
   all[c.name] = ch;
   writeJson(choicesFile(b), all);
-  return note;
 }
 
 /** Make sure everyone who speaks in [stretches] has a voice: three designed, the first picked (the phone can change it). */
@@ -467,7 +436,7 @@ async function ensureVoices(b: Book, cast: Cast, stretches: Stretch[]) {
     voiceTried.set(`${b.id}:${c.name}`, Date.now());
     try {
       await moreVoices(b, c);
-      // stock voices: one no other character in this book has yet
+      // the first one no other character in this book has yet
       const all = readJson<Record<string, Choices>>(choicesFile(b), {});
       const taken = new Set(Object.entries(all).filter(([k]) => k !== c.name).map(([, v]) => v.files[v.picked]));
       const n = Math.max(0, all[c.name].files.findIndex((f) => !taken.has(f)));
@@ -481,7 +450,7 @@ async function ensureVoices(b: Book, cast: Cast, stretches: Stretch[]) {
       continue;
     } catch (e) { log(`voice for ${c.name}:`, e instanceof Error ? e.message : e); }
     // no sample: the narrator reads their lines (better than stopping the book)
-    b.note = `Some characters have no voice of their own${elevenRefused ? ` (ElevenLabs: ${elevenRefused})` : ""}; the narrator reads their lines`;
+    b.note = "Some characters have no voice of their own yet; the narrator reads their lines";
     log(`voice for ${c.name}: none; the narrator reads them`);
   }
 }
@@ -704,7 +673,7 @@ ${row("Desktop address", addr)}${row("Desktop code", cfg.token)}`);
         // only the pauses changed (a newer phone): keep the work, use its pauses from here on
         b.chunks = chunks;
       } else if (!b || !sameText) {
-        // the book's text changed: start over, but keep the characters' voices (they cost ElevenLabs designs)
+        // the book's text changed: start over, but keep the characters' voices (picked by ear on the phone)
         if (b) for (const f of fs.readdirSync(dirOf(id))) if (f !== "voices") fs.rmSync(path.join(dirOf(id), f), { recursive: true, force: true });
         b = { id, title: String(j.title ?? ""), chunks, startAt: 0, running: false, version: (b?.version ?? 0) + 1, stamp: RENDER_STAMP };
         books.set(id, b);
@@ -759,8 +728,9 @@ ${row("Desktop address", addr)}${row("Desktop code", cfg.token)}`);
         return res.end(data);
       }
       if (req.method === "POST" && parts[4] === "more") {
-        const note = await moreVoices(b, c);
-        return json(res, 200, { person: person(c), note }, cors);
+        await moreVoices(b, c);
+        Object.assign(all, readJson<Record<string, Choices>>(choicesFile(b), {})); // with the new ones
+        return json(res, 200, { person: person(c) }, cors);
       }
       if (req.method === "POST" && parts[4] === "pick" && parts[5] !== undefined) {
         await pickVoice(b, c.name, Number(parts[5]));

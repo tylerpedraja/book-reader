@@ -65,7 +65,7 @@ export async function voiceChoice(id: string, name: string, n: number) {
   const r = await call(`${castPath(id, name)}/${n}`);
   return new Blob([await r.arrayBuffer()], { type: r.headers.get("content-type") ?? "audio/mpeg" });
 }
-/** Three more choices (or stock voices, for a character ElevenLabs won't design). */
+/** Three more choices (three Gemini voices not offered yet). */
 export const moreVoices = async (id: string, name: string) =>
   (await (await call(`${castPath(id, name)}/more`, { method: "POST" })).json()) as { person: CastPerson; note?: string };
 /** Make choice [n] theirs: their lines are made again in it. */
