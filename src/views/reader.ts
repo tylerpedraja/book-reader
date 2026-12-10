@@ -737,9 +737,8 @@ export async function readerView(root: HTMLElement, bookId: string) {
     // a highlighted name of someone met so far: their entry
     const named = peopleAt(chapters, peopleRecs, pos).find(text);
     const main = () => selBar.replaceChildren(
-      named.length ? btn([icon("voices", 16), named.length === 1 ? "Who’s this" : "Who’s this ›"], () => { clear(); showPeople(named.map((p) => p.name)); }, "sel-btn", "Character") : "",
       btn([icon("ai", 20)], () => { clear(); chat.open(text); }, "sel-btn strong sel-ai", "Ask about this"),
-      btn("Explain", () => { clear(); chat.askNow("Explain this passage in plain words.", text); }),
+      named.length ? btn([icon("voices", 16), named.length === 1 ? "Who’s this" : "Who’s this ›"], () => { clear(); showPeople(named.map((p) => p.name)); }, "sel-btn", "Character") : "",
       btn([icon("search", 16), "Find ›"], findMenu),
       btn("Copy", async () => { await navigator.clipboard?.writeText(text).catch(() => {}); clear(); toast("Copied"); }),
     );
