@@ -79,6 +79,9 @@ interface Book {
   castAbout?: Record<string, string>; // who each is when first met, in a few words that give nothing away
   setting?: string;          // where and when the story takes place and how its people talk (so accents follow the book)
   castVersion?: number;      // how it was read for its cast (CAST_VERSION): an older reading is done again
+  /** Someone whose voice changes partway (a child who grows up): from paragraph [from] on, their lines are the cast
+   *  entry [name] (e.g. "Pip (grown)"), with its own voice. Keyed by their first name in the cast; sorted by [from]. */
+  castStages?: Record<string, { name: string; from: number }[]>;
 }
 // stamp on everything made, so a later change of model or method never mixes into a book
 // (v4: a speaker pass decides who says each quote; text tidied and dials calmed so statements end like statements)
@@ -214,9 +217,12 @@ const CASTING = `You cast an audiobook. Some people speak in the book but have n
 const CASTING_SCHEMA = { type: "object", required: ["people"], properties: { people: { type: "array", items: { type: "object", required: ["name"], properties: { name: { type: "string" }, same_as: { type: "string" }, voice: { type: "string" } } } } } };
 
 interface Cast { people: Character[]; aliases: Record<string, string> }
-const CAST_ALL = `You cast an audiobook. First work out from the whole book where and when it takes place and how its people talk, and give that as "setting" (e.g. "A small town in Ohio, today; American"). Then list every character who says words out loud at least once. Leave out the narrator who tells the story. For each give "name" (what the book calls them most), "about" (6 to 12 words: who they are when the reader first meets them, giving away nothing that happens later, e.g. "The lighthouse keeper at Gull Point"), "aliases" (every other name the book uses for them: nicknames, surnames, titles, "Mom"), "lines" (roughly how many times they speak) and "voice": ${VOICE_WORDS}. Most lines first. Reply with JSON only.`;
-const CAST_ALL_SCHEMA = { type: "object", required: ["setting", "people"], properties: { setting: { type: "string" }, people: { type: "array", items: { type: "object", required: ["name", "about", "aliases", "lines", "voice"],
-  properties: { name: { type: "string" }, about: { type: "string" }, aliases: { type: "array", items: { type: "string" } }, lines: { type: "integer" }, voice: { type: "string" } } } } } };
+const STAGE_WORDS = `"stages": only for someone whose voice must change partway through the book because they change (a child who grows up, someone who ages decades, a voice ruined by illness); everyone else gets []. For each later stage give "label" (one or two words for it, e.g. "grown", "old"), "from" (8 to 15 words copied exactly from the book, from the paragraph where they first speak at that stage), "lines" (roughly how many times they speak at that stage), "about" (6 to 12 words, giving away as little as possible, e.g. "Pip, older") and "voice" (as above, true to that stage). Their own "voice" and "about" are for how they are when first met`;
+const CAST_ALL = `You cast an audiobook. First work out from the whole book where and when it takes place and how its people talk, and give that as "setting" (e.g. "A small town in Ohio, today; American"). Then list every character who says words out loud at least once. Leave out the narrator who tells the story. For each give "name" (what the book calls them most), "about" (6 to 12 words: who they are when the reader first meets them, giving away nothing that happens later, e.g. "The lighthouse keeper at Gull Point"), "aliases" (every other name the book uses for them: nicknames, surnames, titles, "Mom"), "lines" (roughly how many times they speak), "voice": ${VOICE_WORDS}, and ${STAGE_WORDS}. Most lines first. Reply with JSON only.`;
+const CAST_ALL_SCHEMA = { type: "object", required: ["setting", "people"], properties: { setting: { type: "string" }, people: { type: "array", items: { type: "object", required: ["name", "about", "aliases", "lines", "voice", "stages"],
+  properties: { name: { type: "string" }, about: { type: "string" }, aliases: { type: "array", items: { type: "string" } }, lines: { type: "integer" }, voice: { type: "string" },
+    stages: { type: "array", items: { type: "object", required: ["label", "from", "lines", "about", "voice"],
+      properties: { label: { type: "string" }, from: { type: "string" }, lines: { type: "integer" }, about: { type: "string" }, voice: { type: "string" } } } } } } } } };
 /** The whole book's speaking cast, read once by Gemini before anything is made, so the phone can have voices
  *  picked first. Added to what's already cast (nobody is renamed or dropped). Without a Gemini key, nothing. */
 const castFinding = new Map<string, Promise<void>>(); // a book being read for its cast (asked again meanwhile: the same reading)
@@ -226,7 +232,44 @@ function castBook(b: Book) {
   return p;
 }
 // 2: the setting is worked out first and accents follow it (before, Americans came out English)
-const CAST_VERSION = 2;
+// 3: someone whose voice changes partway (a child who grows up) gets a voice for each stage
+const CAST_VERSION = 3;
+/** The paragraph a stage starts at, from words copied out of it (-1: not found). */
+function paragraphOf(b: Book, words: string) {
+  const norm = (t: string) => t.toLowerCase().replace(/[’‘]/g, "'").replace(/[“”]/g, '"').replace(/\s+/g, " ").trim();
+  const w = norm(words);
+  for (const n of [w, w.slice(0, 40), w.slice(-40)]) {
+    if (n.length < 12) continue;
+    const i = b.chunks.findIndex((c) => norm(c.text).includes(n));
+    if (i >= 0) return i;
+  }
+  return -1;
+}
+/** Everyone's stage entries ("Pip (grown)") → who they are a stage of ("Pip"). */
+function stageBases(b: Book) {
+  const m = new Map<string, string>();
+  for (const [base, list] of Object.entries(b.castStages ?? {})) for (const st of list) m.set(st.name, base);
+  return m;
+}
+/** Who says a line in paragraph [i]: [speaker], at the stage of their life that paragraph is in. */
+function staged(b: Book, speaker: string, i: number, bases = stageBases(b)) {
+  const base = bases.get(speaker) ?? speaker;
+  let name = base;
+  for (const st of b.castStages?.[base] ?? []) if (st.from <= i) name = st.name;
+  return name;
+}
+/** Put every directed line at its speaker's stage (after the stages change). */
+function restage(b: Book) {
+  const dirs = readJson<Record<number, Stretch[]>>(directionsFile(b), {});
+  const bases = stageBases(b);
+  let changed = 0;
+  for (const [i, st] of Object.entries(dirs)) for (const x of st) {
+    if (x.speaker === "narrator") continue;
+    const to = staged(b, x.speaker, Number(i), bases);
+    if (to !== x.speaker) { x.speaker = to; changed++; }
+  }
+  if (changed) { writeJson(directionsFile(b), dirs); log(`${b.title}: ${changed} lines moved to the speaker's stage`); }
+}
 async function readForCast(b: Book) {
   if ((b.castFound && (b.castVersion ?? 1) >= CAST_VERSION) || !geminiApiKey()) return;
   const text = b.chunks.map((c) => c.text).join("\n\n").slice(0, 3_500_000);
@@ -236,7 +279,8 @@ async function readForCast(b: Book) {
   try { reply = await speechChat(b)(CAST_ALL, `Book: ${b.title}\n\n<book>\n${text}\n</book>`, 16000, CAST_ALL_SCHEMA); }
   finally { if (stages.get(b.id)?.step === "cast") stages.delete(b.id); }
   const j = JSON.parse(reply) as
-    { setting?: string; people?: { name: string; about?: string; aliases?: string[]; lines?: number; voice?: string }[] };
+    { setting?: string; people?: { name: string; about?: string; aliases?: string[]; lines?: number; voice?: string;
+      stages?: { label?: string; from?: string; lines?: number; about?: string; voice?: string }[] }[] };
   if (j.setting?.trim()) b.setting = j.setting.trim().slice(0, 200);
   const again = b.castFound; // read before, the older way: its descriptions are replaced
   const cast = readJson<Cast>(castFile(b), { people: [], aliases: {} });
@@ -264,11 +308,28 @@ async function readForCast(b: Book) {
     for (const a of p.aliases ?? []) if (a.trim() && !who(cast, a.trim())) cast.aliases[a.trim().toLowerCase()] = c.name;
     b.castLines[c.name] = Math.max(b.castLines[c.name] ?? 0, Number(p.lines) || 1);
     if (p.about?.trim() && (again || !b.castAbout[c.name])) b.castAbout[c.name] = p.about.trim().slice(0, 120);
+    // later stages of their life, each its own cast entry (and voice), from the paragraph it starts at
+    const stages: { name: string; from: number }[] = [];
+    for (const st of p.stages ?? []) {
+      const label = st.label?.trim().replace(/[()]/g, "").slice(0, 20), from = st.from ? paragraphOf(b, st.from) : -1;
+      if (!label || !st.voice?.trim() || from <= 0) { if (label) log(`${b.title}: ${c.name} (${label}) not placed in the book`); continue; }
+      const sname = `${c.name} (${label})`;
+      let sc = findCharacter(cast.people, sname);
+      if (!sc) { sc = { name: sname, voice: st.voice.trim().slice(0, 400) }; cast.people.push(sc); }
+      else sc.voice = st.voice.trim().slice(0, 400);
+      b.castLines[sname] = Math.max(1, Number(st.lines) || 1);
+      if (st.about?.trim()) b.castAbout[sname] = st.about.trim().slice(0, 120);
+      stages.push({ name: sname, from });
+    }
+    b.castStages ??= {};
+    if (stages.length) b.castStages[c.name] = stages.sort((x, y) => x.from - y.from);
+    else delete b.castStages[c.name];
   }
   writeJson(castFile(b), cast);
   b.castFound = true;
   b.castVersion = CAST_VERSION;
   saveBook(b);
+  restage(b);
   log(`${b.title}: ${Object.keys(b.castLines).length} speaking characters found`);
 }
 const castFile = (b: Book) => path.join(dirOf(b.id), "cast.json");
@@ -286,6 +347,8 @@ async function direct(b: Book, list: number[], stop: () => boolean) {
   const cast = readJson<Cast>(castFile(b), { people: [], aliases: {} });
   const todo = list.filter((i) => !dirs[i]);
   if (!todo.length) return;
+  const bases = stageBases(b);
+  const people = () => cast.people.filter((c) => !bases.has(c.name)); // stages are worked out from the paragraph, not asked
   if (!podReady) setStage(b, "gpu");
   await startLlama();
   setStage(b, "direct", todo.length);
@@ -297,7 +360,7 @@ async function direct(b: Book, list: number[], stop: () => boolean) {
       chars += b.chunks[todo[k]].text.length; batch.push(todo[k++]);
     }
     const passages = batch.map((i) => b.chunks[i].text);
-    const req = directionRequest(b.setting ? `${b.title} (set in: ${b.setting})` : b.title, "", passages, cast.people);
+    const req = directionRequest(b.setting ? `${b.title} (set in: ${b.setting})` : b.title, "", passages, people());
     // the paragraphs just before, so a scene's mood and who's talking carry over
     let before = "";
     for (let i = batch[0] - 1; i >= 0 && before.length < 2500; i--) before = b.chunks[i].text + "\n\n" + before;
@@ -314,11 +377,11 @@ async function direct(b: Book, list: number[], stop: () => boolean) {
     let spans: Map<number, Quote[]> | undefined;
     if (unquoted.get(b.id) ?? (unquoted.set(b.id, writesSpeechUnquoted(paras)), unquoted.get(b.id))) {
       spans = new Map();
-      try { ({ spans, said } = await findSpeech(speechChat(b), { title: b.title, paras, from: batch[0], to: batch[batch.length - 1] + 1, cast: cast.people, log })); }
+      try { ({ spans, said } = await findSpeech(speechChat(b), { title: b.title, paras, from: batch[0], to: batch[batch.length - 1] + 1, cast: people(), log })); }
       catch (e) { log("speech finder failed, reading it as narration:", e); }
     } else {
       try {
-        said = await attribute(speechChat(b), { title: b.title, paras, from: batch[0], to: batch[batch.length - 1] + 1, cast: cast.people,
+        said = await attribute(speechChat(b), { title: b.title, paras, from: batch[0], to: batch[batch.length - 1] + 1, cast: people(),
           known: knownSpeakers(paras, dirs, batch[0] - 40, batch[0]), log });
       } catch (e) { log("speakers failed, keeping the director's:", e); }
     }
@@ -342,6 +405,7 @@ async function direct(b: Book, list: number[], stop: () => boolean) {
       dirs[i] = speakerStretches(b.chunks[i].text, i, directed, new Map([...said].map(([k, v]) => [k, v === "narrator" ? v : who(cast, v)?.name ?? v])),
         (q, d) => (d.speaker !== "narrator" ? d.speaker : (log(`nobody found for ${q.text.slice(0, 50)}`), "narrator")),
         spans ? spans.get(i) ?? [] : undefined);
+      for (const x of dirs[i]) if (x.speaker !== "narrator") x.speaker = staged(b, x.speaker, i, bases);
     });
     writeJson(directionsFile(b), dirs);
     writeJson(castFile(b), cast);

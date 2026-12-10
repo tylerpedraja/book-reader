@@ -723,6 +723,8 @@ test("desktop audiobook: generate (characters, a voice each, try another), made 
   const people = [
     { name: "Maren Holt", about: "The lighthouse keeper at Gull Point", voice: "Female, about forty-five, from Cornwall, soft West Country accent. Low, weathered, dry and unhurried.", lines: 12, choices: 0, picked: -1, making: true },
     { name: "Tobias", about: "A boatman who brings the supplies", lines: 4, choices: 0, picked: -1, making: true },
+    // someone whose voice changes partway: a tile (and voice) for the later stage too
+    { name: "Tobias (old)", about: "Tobias, older", voice: "Male, about eighty, from Cornwall, broad Cornish accent. Thin and wheezy.", lines: 2, choices: 0, picked: -1, making: true },
     // a big cast: the list scrolls to the last of them
     ...[...Array(10).keys()].map((k) => ({ name: `Villager ${k + 1}`, about: "Someone from the village", lines: 2, choices: 0, picked: -1, making: true })),
   ];
@@ -794,6 +796,7 @@ test("desktop audiobook: generate (characters, a voice each, try another), made 
   await expect(maren.getByText("Low, weathered, dry and unhurried.")).toBeVisible();
   expect(voicesAsked).toBe(1);
   await expect(setup.getByRole("button", { name: "Play Maren Holt’s voice" })).toBeEnabled({ timeout: 6000 });
+  await expect(setup.locator(".bill").filter({ hasText: "Tobias (old)" }).locator(".chip-tag")).toHaveText(["Man", "age 80", "from Cornwall", "Broad Cornish accent"]);
   // a big cast scrolls to the last of them
   await setup.getByText("Villager 10").scrollIntoViewIfNeeded();
   await expect(setup.getByText("Villager 10")).toBeInViewport();
