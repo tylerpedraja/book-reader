@@ -1308,3 +1308,83 @@ test("quick prompts: summarize the page and explain it simply; quote part of an 
   expect(asked[2]).toContain("<quoted_from_your_earlier_answer>");
   expect(asked[2]).toContain("lighthouse");
 });
+
+test("characters: read part by part (nothing later in a request), shown only up to where you are, and from a highlighted name", async ({ page }, info) => {
+  test.skip(info.project.name !== "iphone", "one screen size is enough");
+  const errors = watchErrors(page);
+  const bodies: string[] = [];
+  await page.route("**/v1beta/interactions", async (route) => {
+    const body = JSON.stringify(route.request().postDataJSON());
+    bodies.push(body);
+    const part = (/<part>\\n([\s\S]*?)\\n<\/part>/.exec(body)?.[1] ?? "");
+    const people = [];
+    if (part.includes("Maren")) people.push({ name: "Maren Holt", aliases: ["Maren"], now: "Keeper of the light at Gull Point", did: "Read a letter from a solicitor" });
+    if (part.includes("Tobias")) people.push({ name: "Tobias", aliases: [], now: "The boatman who brings the supplies", did: "Brought the letter" });
+    if (part.includes("Pip")) people.push({ name: "Pip", aliases: ["Philippa Holt"], now: "Edwin's daughter", did: "Arrived on the island" });
+    if (part.includes("Silas Crane")) people.push({ name: "Silas Crane", aliases: [], now: "The man Edwin owed", did: "Came to collect the debt" });
+    await route.fulfill({ contentType: "application/json", body: JSON.stringify({ status: "completed", output_text: JSON.stringify({ people }) }) });
+  });
+  await page.goto("/");
+  await page.evaluate(async () => {
+    await (await import("/src/db.ts")).saveSettings({ geminiKey: "AIza-test-key-000000000000000000" });
+    (await import("/src/people.ts")).setPeopleAuto(true);
+  });
+  // added: read for its characters straight away, chapter by chapter
+  await page.getByLabel("Choose EPUB files").setInputFiles(SAMPLE);
+  await expect(page.getByRole("button", { name: /Open The Light at Gull Point/ })).toBeVisible({ timeout: 20_000 });
+  await expect.poll(() => bodies.length).toBe(3);
+  const chapters = await page.evaluate(async () => (await (await import("/src/epub.ts")).getChapters((await (await import("/src/db.ts")).db()).getAll("books").then((b) => b[0].id) as unknown as string)).map((c) => c.text));
+  // each request holds its own part and the names met before it: never a word of what comes later
+  chapters.forEach((text, k) => {
+    const mine = bodies.find((b) => b.includes(JSON.stringify(text.slice(0, 60)).slice(1, -1)))!;
+    expect(mine).toBeTruthy();
+    for (const later of chapters.slice(k + 1)) expect(mine).not.toContain(JSON.stringify(later.slice(0, 60)).slice(1, -1));
+  });
+  expect(bodies[0]).toContain("(nobody yet)");
+  expect(bodies[1]).toContain("- Tobias");
+
+  // just opened, nothing read yet: nobody
+  await openBook(page);
+  await page.getByRole("button", { name: "Contents" }).click();
+  await page.getByRole("button", { name: "Characters" }).click();
+  const sheet = page.getByRole("dialog", { name: "Characters" });
+  await expect(sheet.getByText(/Nobody yet/)).toBeVisible();
+  await sheet.getByRole("button", { name: "Close" }).click();
+  // at the start of the second chapter: only who's been met in the first (no Pip, no Silas Crane, no "Philippa Holt")
+  await page.getByRole("button", { name: "Contents" }).click();
+  await page.locator(".toc-item").nth(1).click();
+  await page.waitForTimeout(800);
+  await page.getByRole("button", { name: "Contents" }).click();
+  await page.getByRole("button", { name: "Characters" }).click();
+  await expect(sheet.locator(".people-row")).toHaveCount(2);
+  await expect(sheet.getByText("Tobias", { exact: true })).toBeVisible();
+  for (const later of ["Pip", "Silas Crane", "Philippa", "Edwin's daughter", "debt"]) await expect(sheet.getByText(later)).toHaveCount(0);
+  await sheet.getByRole("button", { name: /Maren Holt/ }).click();
+  await expect(sheet.getByRole("heading", { name: "Maren Holt" })).toBeVisible();
+  await expect(sheet.getByText("Also called Maren")).toBeVisible();
+  await expect(sheet.getByText("Read a letter from a solicitor")).toBeVisible();
+  await sheet.getByRole("button", { name: "Close" }).click();
+
+  // hold on "Maren" in the book: Who's this opens her entry
+  const iframe = page.locator(".viewer iframe").first();
+  const fire = (type: string, x: number, y: number) => iframe.evaluate((f: HTMLIFrameElement, [type, x, y]) => {
+    const doc = f.contentDocument!;
+    (doc.elementFromPoint(x as number, y as number) ?? doc.body).dispatchEvent(new PointerEvent(type as string, { pointerType: "touch", pointerId: 7, clientX: x as number, clientY: y as number, bubbles: true, cancelable: true }));
+  }, [type, x, y] as const);
+  const start = await iframe.evaluate((f: HTMLIFrameElement) => {
+    const doc = f.contentDocument!;
+    // "Maren" somewhere on this page
+    const w = doc.createTreeWalker(doc.body, NodeFilter.SHOW_TEXT);
+    let t = w.nextNode() as Text | null;
+    while (t && !/\bMaren\b/.test(t.data)) t = w.nextNode() as Text | null;
+    const at = t!.data.search(/\bMaren\b/);
+    const r = doc.createRange(); r.setStart(t!, at + 1); r.setEnd(t!, at + 2); const b = r.getBoundingClientRect();
+    return { x: b.left + 2, y: b.top + b.height / 2 };
+  });
+  await fire("pointerdown", start.x, start.y);
+  await page.waitForTimeout(800);
+  await fire("pointerup", start.x, start.y);
+  await page.locator(".sel-bar").getByRole("button", { name: "Character" }).click();
+  await expect(sheet.getByRole("heading", { name: "Maren Holt" })).toBeVisible();
+  expect(errors).toEqual([]);
+});

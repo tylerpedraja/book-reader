@@ -35,6 +35,7 @@ export async function makeBackup(): Promise<File> {
     books,
     chapters: await d.getAll("chapters"),
     summaries: await d.getAll("summaries"),
+    people: await d.getAll("people"),
     chats: await d.getAll("chats"),
     spend: await d.getAll("spend"),
   };
@@ -64,7 +65,7 @@ export async function restoreBackup(file: File) {
   const data = JSON.parse(await file.text());
   if (data?.app !== "reader") throw new Error("That file isn't a Reader backup.");
   const d = await db();
-  const tx = d.transaction(["books", "chapters", "summaries", "chats", "spend"], "readwrite");
+  const tx = d.transaction(["books", "chapters", "summaries", "chats", "spend", "people"], "readwrite");
   for (const b of data.books ?? []) {
     await tx.objectStore("books").put({
       ...b,
@@ -74,6 +75,7 @@ export async function restoreBackup(file: File) {
   }
   for (const c of data.chapters ?? []) await tx.objectStore("chapters").put(c);
   for (const s of data.summaries ?? []) await tx.objectStore("summaries").put(s);
+  for (const p of data.people ?? []) await tx.objectStore("people").put(p);
   for (const c of data.chats ?? []) await tx.objectStore("chats").put(c);
   for (const s of data.spend ?? []) await tx.objectStore("spend").put(s);
   await tx.done;

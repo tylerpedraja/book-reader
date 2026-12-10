@@ -39,7 +39,7 @@ export async function spendingView(root: HTMLElement) {
       ...(all.length
         ? all.slice(0, 200).map((r) =>
             row(
-              r.kind === "audio" ? "Read aloud" : r.kind === "direction" ? "Read-aloud directions" : `${r.kind === "summary" ? "Chapter summary" : "Question"} · ${modelLabel(r.model)}${r.estimatedPrice ? " (est.)" : ""}`,
+              r.kind === "audio" ? "Read aloud" : r.kind === "direction" ? "Read-aloud directions" : r.kind === "people" ? "Character notes" : `${r.kind === "summary" ? "Chapter summary" : "Question"} · ${modelLabel(r.model)}${r.estimatedPrice ? " (est.)" : ""}`,
               `${new Date(r.ts).toLocaleString(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })} · ${r.bookTitle} · ${r.kind === "audio" && r.model.includes("Chirp") ? `${r.inputTokens.toLocaleString()} characters` : r.kind === "audio" ? `${Math.round(r.outputTokens / 25)} s of audio` : `${r.inputTokens.toLocaleString()} in / ${r.outputTokens.toLocaleString()} out`}`,
               r.usd,
             ))

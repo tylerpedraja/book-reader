@@ -1,5 +1,6 @@
 import { coverBlob, db, deleteBook, getSettings, type BookRec } from "../db";
-import { importEpub } from "../epub";
+import { getChapters, importEpub } from "../epub";
+import { discoverPeople, peopleAuto } from "../people";
 import { formatUsd, totals } from "../cost";
 import { cover, h, hideToast, icon, timeAgo, toast } from "../ui";
 
@@ -30,7 +31,10 @@ export async function libraryView(root: HTMLElement) {
       let added = 0;
       for (const f of files) {
         try {
-          await importEpub(f, (msg) => toast(msg, 0));
+          const rec = await importEpub(f, (msg) => toast(msg, 0));
+          // read it for its characters meanwhile (from the start; the reader picks up where this stops)
+          if (peopleAuto() && (await getSettings()).geminiKey)
+            void getChapters(rec.id).then((ch) => discoverPeople(rec, ch)).catch((e) => console.warn("characters:", e));
           added++;
         } catch (e) {
           console.error(e);

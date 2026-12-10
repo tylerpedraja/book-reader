@@ -528,3 +528,17 @@ a { color: var(--accent); }
 .listen-made { border: none; box-shadow: none; font-size: 12px; font-weight: 650; font-variant-numeric: tabular-nums; padding: 3px 8px; border-radius: 999px;
   background: var(--accent-soft); color: var(--accent-soft-ink); }
 .listen-made.paused { background: var(--line2); color: var(--muted); }
+
+/* characters: everyone met so far, and an entry each (only what has been read) */
+.toc-people { display: flex; align-items: center; gap: 6px; margin: 0 0 8px; }
+.people-list { display: flex; flex-direction: column; }
+.people-row { display: flex; flex-direction: column; gap: 2px; text-align: left; padding: 12px 14px; border: none; border-bottom: 1px solid var(--line); background: none; color: inherit; font: inherit; }
+.people-row:last-child { border-bottom: none; }
+.people-name { font-family: var(--serif); font-size: 17px; font-weight: 600; }
+.people-entry { display: flex; flex-direction: column; gap: 8px; }
+.people-title { font-family: var(--serif); font-size: 26px; font-weight: 600; margin: 4px 0 0; }
+.people-now { font-size: 16px; line-height: 1.5; margin: 4px 0; }
+.people-h { font-size: 13px; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); margin: 10px 0 0; }
+.people-chapter ul { margin: 4px 0 0; padding-left: 18px; line-height: 1.5; }
+.people-chapter li { margin: 2px 0; }
+.people .cast-bar .cast-title { flex: 1; }

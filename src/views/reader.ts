@@ -1,5 +1,7 @@
 import ePub, { type Rendition } from "epubjs";
-import { bookBytes, coverBlob, db, getSettings, saveSettings, type BookRec, type ListenAt, type VoiceEngine } from "../db";
+import { bookBytes, coverBlob, db, getSettings, saveSettings, type BookRec, type ListenAt, type PeopleRec, type VoiceEngine } from "../db";
+import { discoverPeople, loadPeople, peopleAt, peopleAuto } from "../people";
+import { openPeople } from "./people";
 import { formatUsd, totals } from "../cost";
 import { createNarrator, type Chunk, type Place } from "../narrator";
 import { bookProgress, pauseBook, sendBook, type DesktopBook } from "../desktop";
@@ -106,6 +108,15 @@ export async function readerView(root: HTMLElement, bookId: string) {
   let startImmersive = false;
   try { startImmersive = localStorage.getItem("reader.immersive") === "1"; } catch { /* private mode */ }
   const shell = h("div", { class: `reader${startImmersive ? " immersive" : ""}` });
+  /* ---------- characters: read for as you go (from the start), shown only up to where you are ---------- */
+  let peopleRecs = new Map<number, PeopleRec>();
+  const reloadPeople = async () => { peopleRecs = await loadPeople(bookId); };
+  void reloadPeople();
+  if (peopleAuto() && settings.geminiKey)
+    void discoverPeople(bookRec, chapters, () => void reloadPeople()).catch((e) => log("warn", "characters:", e));
+  const showPeople = (only?: string[]) =>
+    openPeople(root, { chapters, recs: () => peopleRecs, pos, bookId, hasKey: !!settings.geminiKey, only });
+
   const chat = await createChat({
     book: bookRec,
     chapters,
@@ -723,7 +734,10 @@ export async function readerView(root: HTMLElement, bookId: string) {
     clearSelection = clear;
     const btn = (label: string | (string | Node)[], onclick: () => void, cls = "sel-btn", name?: string) =>
       h("button", { class: cls, onclick, ...(name ? { "aria-label": name } : {}) }, ...(Array.isArray(label) ? label : [label]));
+    // a highlighted name of someone met so far: their entry
+    const named = peopleAt(chapters, peopleRecs, pos).find(text);
     const main = () => selBar.replaceChildren(
+      named.length ? btn([icon("voices", 16), named.length === 1 ? "Who’s this" : "Who’s this ›"], () => { clear(); showPeople(named.map((p) => p.name)); }, "sel-btn", "Character") : "",
       btn([icon("ai", 20)], () => { clear(); chat.open(text); }, "sel-btn strong sel-ai", "Ask about this"),
       btn("Explain", () => { clear(); chat.askNow("Explain this passage in plain words.", text); }),
       btn([icon("search", 16), "Find ›"], findMenu),
@@ -899,6 +913,7 @@ export async function readerView(root: HTMLElement, bookId: string) {
       );
     } else {
       popover.replaceChildren(
+        h("button", { class: "btn small toc-people", onclick: () => { closePopover(); showPeople(); } }, icon("voices", 16), "Characters"),
         h("div", { class: "toc" },
           tocEntries.length
             // the book's own contents list, so chapters sharing a file each get a line

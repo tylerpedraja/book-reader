@@ -62,6 +62,10 @@ export interface ChapterRec {
   text: string;
 }
 
+/** Who is in each part of a chapter (parts cut at paragraph ends; [end] is where one ends in the chapter's text). */
+export interface PartPeople { end: number; people: { name: string; aliases: string[]; now: string; did: string }[] }
+export interface PeopleRec { bookId: string; index: number; parts: PartPeople[]; createdAt: number }
+
 export interface SummaryRec {
   bookId: string;
   index: number;   // spine index
@@ -88,7 +92,7 @@ export interface SpendRec {
   ts: number;
   bookId: string;
   bookTitle: string;
-  kind: "question" | "summary" | "audio" | "direction"; // audio: inputTokens = characters (Chirp) or text tokens (Gemini), outputTokens = audio tokens
+  kind: "question" | "summary" | "audio" | "direction" | "people"; // audio: inputTokens = characters (Chirp) or text tokens (Gemini), outputTokens = audio tokens
   model: string;
   inputTokens: number;
   outputTokens: number;
@@ -102,6 +106,7 @@ interface Schema extends DBSchema {
   books: { key: string; value: BookRec };
   chapters: { key: [string, number]; value: ChapterRec; indexes: { byBook: string } };
   summaries: { key: [string, number]; value: SummaryRec; indexes: { byBook: string } };
+  people: { key: [string, number]; value: PeopleRec; indexes: { byBook: string } };
   chats: { key: number; value: ChatRec; indexes: { byBook: string } };
   spend: { key: number; value: SpendRec; indexes: { byTs: number } };
   kv: { key: string; value: unknown };
@@ -126,7 +131,7 @@ let dbp: Promise<IDBPDatabase<Schema>> | null = null;
 
 export function db() {
   if (!dbp) {
-    dbp = openDB<Schema>("reader", 3, {
+    dbp = openDB<Schema>("reader", 4, {
       upgrade(d, oldVersion) {
         if (oldVersion < 1) {
           d.createObjectStore("books", { keyPath: "id" });
@@ -138,6 +143,7 @@ export function db() {
         }
         if (oldVersion < 2) d.createObjectStore("audio", { keyPath: "key" }).createIndex("byBook", "bookId");
         if (oldVersion < 3) d.createObjectStore("directions", { keyPath: "key" });
+        if (oldVersion < 4) d.createObjectStore("people", { keyPath: ["bookId", "index"] }).createIndex("byBook", "bookId");
       },
     });
   }
@@ -146,9 +152,9 @@ export function db() {
 
 export async function deleteBook(id: string) {
   const d = await db();
-  const tx = d.transaction(["books", "chapters", "summaries", "chats", "audio"], "readwrite");
+  const tx = d.transaction(["books", "chapters", "summaries", "chats", "audio", "people"], "readwrite");
   await tx.objectStore("books").delete(id);
-  for (const store of ["chapters", "summaries", "chats", "audio"] as const) {
+  for (const store of ["chapters", "summaries", "chats", "audio", "people"] as const) {
     const s = tx.objectStore(store);
     for (const key of await s.index("byBook").getAllKeys(id)) await s.delete(key as never);
   }
