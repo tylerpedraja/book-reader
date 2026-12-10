@@ -62,7 +62,9 @@ export async function desktopClip(id: string, index: number): Promise<{ bytes: A
 }
 
 /* ---------- the cast picker: each character's choices of voice ---------- */
-export interface CastPerson { name: string; lines: number; choices: number; picked: number }
+/** A speaking character: who they are (without spoilers), how often they speak, their voices so far and which is
+ *  theirs; making: a first voice is being made for them now. */
+export interface CastPerson { name: string; about?: string; voice?: string; lines: number; choices: number; picked: number; making?: boolean }
 const castPath = (id: string, name?: string) => `/books/${encodeURIComponent(id)}/cast${name !== undefined ? `/${encodeURIComponent(name)}` : ""}`;
 export const castList = async (id: string) => ((await (await call(castPath(id))).json()) as { people: CastPerson[] }).people;
 /** The whole book read for its speaking cast first (once, about a minute), so voices can be picked before it's made. */
@@ -72,9 +74,11 @@ export async function voiceChoice(id: string, name: string, n: number) {
   const r = await call(`${castPath(id, name)}/${n}`);
   return new Blob([await r.arrayBuffer()], { type: r.headers.get("content-type") ?? "audio/mpeg" });
 }
-/** Three more choices (three Gemini voices not offered yet). */
-export const moreVoices = async (id: string, name: string) =>
-  (await (await call(`${castPath(id, name)}/more`, { method: "POST" })).json()) as { person: CastPerson; note?: string };
+/** More choices: [n] Gemini voices not offered yet (three, or one to try another). */
+export const moreVoices = async (id: string, name: string, n = 3) =>
+  (await (await call(`${castPath(id, name)}/more${n === 3 ? "" : `?n=${n}`}`, { method: "POST" })).json()) as { person: CastPerson; note?: string };
+/** A first voice for everyone without one, made on the desktop (it carries on if the phone closes the setup). */
+export const firstVoices = async (id: string) => ((await (await call(`${castPath(id)}/voices`, { method: "POST" })).json()) as { people: CastPerson[] }).people;
 /** Make choice [n] theirs: their lines are made again in it. */
 export const pickVoice = async (id: string, name: string, n: number) =>
   (await (await call(`${castPath(id, name)}/pick/${n}`, { method: "POST" })).json()) as { person: CastPerson; redo: number };

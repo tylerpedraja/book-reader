@@ -76,6 +76,7 @@ interface Book {
   speechUsd?: number;        // what Gemini has cost for finding who says what
   castFound?: boolean;       // the whole book was read for its cast before starting (so voices can be picked first)
   castLines?: Record<string, number>; // roughly how often each of them speaks, from that reading
+  castAbout?: Record<string, string>; // who each is when first met, in a few words that give nothing away
 }
 // stamp on everything made, so a later change of model or method never mixes into a book
 // (v4: a speaker pass decides who says each quote; text tidied and dials calmed so statements end like statements)
@@ -211,12 +212,18 @@ const CASTING = `You cast an audiobook. Some people speak in the book but have n
 const CASTING_SCHEMA = { type: "object", required: ["people"], properties: { people: { type: "array", items: { type: "object", required: ["name"], properties: { name: { type: "string" }, same_as: { type: "string" }, voice: { type: "string" } } } } } };
 
 interface Cast { people: Character[]; aliases: Record<string, string> }
-const CAST_ALL = `You cast an audiobook. Read the whole book and list every character who says words out loud at least once. Leave out the narrator who tells the story. For each give "name" (what the book calls them most), "aliases" (every other name the book uses for them: nicknames, surnames, titles, "Mom"), "lines" (roughly how many times they speak) and "voice": ${VOICE_WORDS}. Most lines first. Reply with JSON only.`;
-const CAST_ALL_SCHEMA = { type: "object", required: ["people"], properties: { people: { type: "array", items: { type: "object", required: ["name", "aliases", "lines", "voice"],
-  properties: { name: { type: "string" }, aliases: { type: "array", items: { type: "string" } }, lines: { type: "integer" }, voice: { type: "string" } } } } } };
+const CAST_ALL = `You cast an audiobook. Read the whole book and list every character who says words out loud at least once. Leave out the narrator who tells the story. For each give "name" (what the book calls them most), "about" (6 to 12 words: who they are when the reader first meets them, giving away nothing that happens later, e.g. "The lighthouse keeper at Gull Point"), "aliases" (every other name the book uses for them: nicknames, surnames, titles, "Mom"), "lines" (roughly how many times they speak) and "voice": ${VOICE_WORDS}. Most lines first. Reply with JSON only.`;
+const CAST_ALL_SCHEMA = { type: "object", required: ["people"], properties: { people: { type: "array", items: { type: "object", required: ["name", "about", "aliases", "lines", "voice"],
+  properties: { name: { type: "string" }, about: { type: "string" }, aliases: { type: "array", items: { type: "string" } }, lines: { type: "integer" }, voice: { type: "string" } } } } } };
 /** The whole book's speaking cast, read once by Gemini before anything is made, so the phone can have voices
  *  picked first. Added to what's already cast (nobody is renamed or dropped). Without a Gemini key, nothing. */
-async function castBook(b: Book) {
+const castFinding = new Map<string, Promise<void>>(); // a book being read for its cast (asked again meanwhile: the same reading)
+function castBook(b: Book) {
+  let p = castFinding.get(b.id);
+  if (!p) { p = readForCast(b).finally(() => castFinding.delete(b.id)); castFinding.set(b.id, p); }
+  return p;
+}
+async function readForCast(b: Book) {
   if (b.castFound || !geminiApiKey()) return;
   const text = b.chunks.map((c) => c.text).join("\n\n").slice(0, 3_500_000);
   log(`${b.title}: reading the whole book for its cast`);
@@ -225,9 +232,10 @@ async function castBook(b: Book) {
   try { reply = await speechChat(b)(CAST_ALL, `Book: ${b.title}\n\n<book>\n${text}\n</book>`, 16000, CAST_ALL_SCHEMA); }
   finally { if (stages.get(b.id)?.step === "cast") stages.delete(b.id); }
   const j = JSON.parse(reply) as
-    { people?: { name: string; aliases?: string[]; lines?: number; voice?: string }[] };
+    { people?: { name: string; about?: string; aliases?: string[]; lines?: number; voice?: string }[] };
   const cast = readJson<Cast>(castFile(b), { people: [], aliases: {} });
   b.castLines ??= {};
+  b.castAbout ??= {};
   for (const p of j.people ?? []) {
     const name = p.name?.trim().slice(0, 60);
     if (!name || /^narrat/i.test(name)) continue;
@@ -236,6 +244,7 @@ async function castBook(b: Book) {
     if (!c) continue;
     for (const a of p.aliases ?? []) if (a.trim() && !who(cast, a.trim())) cast.aliases[a.trim().toLowerCase()] = c.name;
     b.castLines[c.name] = Math.max(b.castLines[c.name] ?? 0, Number(p.lines) || 1);
+    if (p.about?.trim() && !b.castAbout[c.name]) b.castAbout[c.name] = p.about.trim().slice(0, 120);
   }
   writeJson(castFile(b), cast);
   b.castFound = true;
@@ -395,18 +404,43 @@ function voicesFor(desc: string) {
   const old = /\b(elderly|old (?:wo)?man)\b/.test(head) || (age !== undefined && age >= 60);
   return young ? [...v.young, ...v.adult, ...v.old] : old ? [...v.old, ...v.adult, ...v.young] : [...v.adult, ...v.young, ...v.old];
 }
-/** Three takes on a description, each a different Gemini voice performing it, saved as [dir]/<n>-<voice>.wav
- *  after any already there (so "three more" gives three voices not offered yet). Voices in [taken] (other
- *  characters') come last, so the cast sounds different. Returns the files (relative to HOME). */
-async function designVoices(desc: string, dir: string, taken = new Set<string>()): Promise<string[]> {
+/** How far to shift a reused voice, in semitones: down for a deep or older voice, up for a light or young one,
+ *  otherwise by turns; [k] (how often it's used already) pushes it further each time. */
+function shiftFor(desc: string, k: number) {
+  const head = desc.toLowerCase();
+  const age = ageIn(head.slice(0, 80));
+  const dir = /\b(deep|low|gravel\w*|rumbl\w*|bass|husky)\b/.test(head) || (age ?? 0) >= 55 ? -1
+    : /\b(high|light|bright|thin|piping|girlish|boyish)\b/.test(head) || (age !== undefined && age < 25) ? 1
+    : k % 2 ? 1 : -1;
+  return dir * (1.5 + 0.75 * Math.floor((k - 1) / 2));
+}
+/** Pitch and timbre moved by [semitones] (resampled, so the voice's size changes too, not just its note). */
+async function shiftVoice(file: string, semitones: number) {
+  const r = 2 ** (semitones / 12), tmp = file.replace(/\.wav$/, ".shift.wav");
+  await run(cfg.ffmpeg, ["-y", "-loglevel", "error", "-i", file, "-af", `asetrate=24000*${r.toFixed(4)},aresample=24000,atempo=${(1 / r).toFixed(4)}`, "-ac", "1", tmp]);
+  fs.renameSync(tmp, file);
+}
+const claimed = new Map<string, Map<string, number>>(); // per book: Gemini voices being made right now (so takes made side by side differ)
+/** Takes on a description, each a different Gemini voice performing it, saved as [dir]/<n>-<voice>.wav after any
+ *  already there (so "more" gives voices not offered yet). The cast should sound different: voices nobody in the
+ *  book has come first, then ones only offered to others, then ones others picked; one that's used already is
+ *  shifted in pitch and size so the two don't sound alike. Returns the files (relative to HOME). */
+async function designVoices(desc: string, dir: string, others: { picked: Set<string>; offered: Set<string>; bookId: string }, count = 3): Promise<string[]> {
   const key = geminiApiKey();
   if (!key) throw new Error("no Gemini key (GEMINI_API_KEY)");
   fs.mkdirSync(dir, { recursive: true });
   const have = fs.readdirSync(dir).filter((f) => /^\d+-\w+\.wav$/.test(f));
   const used = new Set(have.map((f) => f.replace(/^\d+-|\.wav$/g, "")));
+  const busy = claimed.get(others.bookId) ?? new Map<string, number>();
+  claimed.set(others.bookId, busy);
   const fit = voicesFor(desc).filter((v) => !used.has(v));
-  const next = [...fit.filter((v) => !taken.has(v)), ...fit.filter((v) => taken.has(v))].slice(0, 3);
+  const rank = (v: string) => (others.picked.has(v) ? 3 : busy.has(v) ? 2 : others.offered.has(v) ? 1 : 0);
+  const next = [...fit].sort((a, b) => rank(a) - rank(b)).slice(0, count);
   if (!next.length) throw new Error("every Gemini voice has been offered for this character");
+  // how often each is in use already, counted before claiming them for this one
+  const inUse = new Map(next.map((v) => [v, (others.picked.has(v) ? 1 : 0) + (busy.get(v) ?? 0)]));
+  for (const v of next) busy.set(v, (busy.get(v) ?? 0) + 1);
+  try {
   let n = have.length;
   const out: string[] = [];
   for (const voice of next) {
@@ -417,7 +451,7 @@ async function designVoices(desc: string, dir: string, taken = new Set<string>()
         body: JSON.stringify({
           model: VOICE_MODEL, store: false,
           input: [{ type: "user_input", content: [{ type: "text", text: SAMPLE_TEXT,
-            annotations: [{ type: "speech_metadata", style: `Spoken as this person: ${desc.replace(/\.?\s*$/, "")}. Clean, close studio audiobook recording.` }] }] }],
+            annotations: [{ type: "speech_metadata", style: `Spoken as this person: ${desc.replace(/\.?\s*$/, "")}. Make them unmistakably themselves: lean fully into their age, accent, pitch, pace and texture and any habit of speech, not a neutral reading voice. Clean, close studio audiobook recording.` }] }] }],
           response_format: { type: "audio" },
           generation_config: { speech_config: [{ voice }] },
         }),
@@ -432,10 +466,17 @@ async function designVoices(desc: string, dir: string, taken = new Set<string>()
     if (!data) { log(`Gemini voice ${voice}: no audio in the reply`); continue; }
     const f = path.join(dir, `${++n}-${voice}.wav`); // 24 kHz mono, what the voice worker wants
     fs.writeFileSync(f, Buffer.from(data, "base64"));
+    const k = inUse.get(voice) ?? 0;
+    if (k > 0) {
+      const st = shiftFor(desc, k);
+      try { await shiftVoice(f, st); log(`voice ${voice} is in use already: shifted ${st > 0 ? "+" : ""}${st} semitones`); }
+      catch (e) { log(`couldn't shift ${voice}:`, e instanceof Error ? e.message : e); }
+    }
     out.push(path.relative(HOME, f).replace(/\\/g, "/"));
   }
   if (!out.length) throw new Error("Gemini made no voice");
   return out;
+  } finally { for (const v of next) { const c = (busy.get(v) ?? 1) - 1; if (c > 0) busy.set(v, c); else busy.delete(v); } }
 }
 
 /* Each character's choices of voice (what the phone's cast picker shows) and which one is theirs. */
@@ -457,14 +498,33 @@ async function pickVoice(b: Book, name: string, n: number) {
   writeJson(choicesFile(b), all);
 }
 /** Three more choices for a character: three Gemini voices not offered to them yet, each performing their description. */
-async function moreVoices(b: Book, c: Character) {
+async function moreVoices(b: Book, c: Character, count = 3) {
   const all = readJson<Record<string, Choices>>(choicesFile(b), {});
   const ch = all[c.name] ?? { files: [], picked: -1 };
-  // the Gemini voice in each other character's picked file (".../2-Kore.wav")
-  const taken = new Set(Object.entries(all).filter(([k, v]) => k !== c.name && v.files[v.picked]).map(([, v]) => v.files[v.picked].replace(/^.*\d+-|\.wav$/g, "")));
-  ch.files.push(...await designVoices(c.voice, choicesDir(b, c.name), taken));
+  // the Gemini voice in each other character's files (".../2-Kore.wav"): the ones they have, and the ones they were offered
+  const name = (f: string) => f.replace(/^.*\d+-|\.wav$/g, "");
+  const rest = Object.entries(all).filter(([k]) => k !== c.name).map(([, v]) => v);
+  const picked = new Set(rest.filter((v) => v.files[v.picked]).map((v) => name(v.files[v.picked])));
+  const offered = new Set(rest.flatMap((v) => v.files.map(name)));
+  ch.files.push(...await designVoices(c.voice, choicesDir(b, c.name), { picked, offered, bookId: b.id }, count));
   all[c.name] = ch;
   writeJson(choicesFile(b), all);
+}
+
+/** A first voice for each of [people], three at a time, each picked as it's made (for the phone's setup). */
+const firstVoicing = new Set<string>(); // book:character being given a first voice
+async function firstVoices(b: Book, people: Character[]) {
+  const todo = people.filter((c) => !firstVoicing.has(`${b.id}:${c.name}`));
+  todo.forEach((c) => firstVoicing.add(`${b.id}:${c.name}`));
+  const one = async (c: Character) => {
+    try {
+      await moreVoices(b, c, 1);
+      const all = readJson<Record<string, Choices>>(choicesFile(b), {});
+      if ((all[c.name]?.picked ?? -1) < 0) await pickVoice(b, c.name, all[c.name].files.length - 1);
+    } catch (e) { log(`first voice for ${c.name}:`, e instanceof Error ? e.message : e); }
+    finally { firstVoicing.delete(`${b.id}:${c.name}`); }
+  };
+  for (let k = 0; k < todo.length; k += 3) await Promise.all(todo.slice(k, k + 3).map(one));
 }
 
 /** Make sure everyone who speaks in [stretches] has a voice: three designed, the first picked (the phone can change it). */
@@ -760,11 +820,21 @@ ${row("Desktop address", addr)}${row("Desktop code", cfg.token)}`);
           writeJson(choicesFile(b), all);
         }
         const ch = all[c.name];
-        return { name: c.name, lines: lines.get(c.name) || b!.castLines?.[c.name] || 0, choices: ch?.files.length ?? 0, picked: ch?.picked ?? -1 };
+        // who they are, without spoilers; for a book read for its cast before that was asked, how they sound (its first sentence)
+        const about = b!.castAbout?.[c.name];
+        return { name: c.name, about, voice: c.voice, lines: lines.get(c.name) || b!.castLines?.[c.name] || 0, choices: ch?.files.length ?? 0, picked: ch?.picked ?? -1,
+          making: firstVoicing.has(`${b!.id}:${c.name}`) };
       };
       if ((req.method === "GET" && parts.length === 3) || (req.method === "POST" && parts[3] === "find" && parts.length === 4)) {
         // "find": the whole book read for its cast first (once), so voices can be picked before anything is made
         if (req.method === "POST") { await castBook(b); Object.assign(cast, readJson<Cast>(castFile(b), cast)); }
+        const people = cast.people.filter((c) => lines.has(c.name) || all[c.name] || b!.castLines?.[c.name]).map(person).sort((x, y) => y.lines - x.lines);
+        return json(res, 200, { people }, cors);
+      }
+      if (req.method === "POST" && parts[3] === "voices" && parts.length === 4) {
+        // a first voice for everyone without one, made here (the phone may close meanwhile); the list says who's in hand
+        const todo = cast.people.filter((c) => (lines.has(c.name) || b!.castLines?.[c.name]) && !all[c.name]?.files.length);
+        void firstVoices(b, todo);
         const people = cast.people.filter((c) => lines.has(c.name) || all[c.name] || b!.castLines?.[c.name]).map(person).sort((x, y) => y.lines - x.lines);
         return json(res, 200, { people }, cors);
       }
@@ -778,7 +848,8 @@ ${row("Desktop address", addr)}${row("Desktop code", cfg.token)}`);
         return res.end(data);
       }
       if (req.method === "POST" && parts[4] === "more") {
-        await moreVoices(b, c);
+        // ?n=1: one more (to try another while others are heard); otherwise three
+        await moreVoices(b, c, Math.min(3, Math.max(1, Number(url.searchParams.get("n")) || 3)));
         Object.assign(all, readJson<Record<string, Choices>>(choicesFile(b), {})); // with the new ones
         return json(res, 200, { person: person(c) }, cors);
       }

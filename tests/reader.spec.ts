@@ -704,7 +704,7 @@ test("screen off while reading aloud: no page turns meanwhile, the right page at
   await expect(frame.locator(".tts-current")).toBeInViewport();
 });
 
-test("desktop audiobook: sends the book from here, streams paragraphs as they're made, never sends the Gemini key", async ({ page }) => {
+test("desktop audiobook: set up (characters, a voice each, try another), made while you read, never sends the Gemini key", async ({ page }) => {
   test.skip(test.info().project.name !== "iphone", "one layout is enough");
   await page.addInitScript(() => {
     type T = HTMLMediaElement & { _t?: number };
@@ -717,25 +717,35 @@ test("desktop audiobook: sends the book from here, streams paragraphs as they're
   });
   const sent: { chunks: { text: string; pause: number }[]; startAt: number; run: boolean }[] = [];
   const headers: Record<string, string>[] = [];
-  let asks = 0;
-  let cast = { name: "Maren Holt", lines: 12, choices: 0, picked: -1 };
-  const picks: number[] = [];
-  let starts = 0, finds = 0;
+  let asks = 0, starts = 0, voicesAsked = 0, lists = 0;
+  const more: string[] = [];
+  const picks: [string, number][] = [];
+  const people = [
+    { name: "Maren Holt", about: "The lighthouse keeper at Gull Point", voice: "Female, about forty-five, from Cornwall, soft West Country accent. Low, weathered, dry and unhurried.", lines: 12, choices: 0, picked: -1, making: true },
+    { name: "Tobias", about: "A boatman who brings the supplies", lines: 4, choices: 0, picked: -1, making: true },
+  ];
   await page.route("https://desktop.test/**", async (route) => {
     const r = route.request();
     headers.push(r.headers());
     const url = new URL(r.url());
-    // what it's doing now: voicing paragraphs, 6 of the 8 in hand done
-    const progress = { id: "x", title: "t", total: 40, done: 3, readyFrom: 0, aheadCount: 3, running: true,
-      stage: { step: "voice", done: 6, total: 8, since: Date.now() } };
+    // not started: nothing made; started: voicing a stretch, 6 of its 8 paragraphs done
+    const progress = starts
+      ? { id: "x", title: "t", total: 40, done: 3, readyFrom: 0, aheadCount: 3, running: true, stage: { step: "voice", done: 6, total: 8, since: Date.now() } }
+      : { id: "x", title: "t", total: 40, done: 0, readyFrom: 0, aheadCount: 0, running: false };
     if (r.method() === "PUT") { sent.push(JSON.parse(r.postData()!)); return route.fulfill({ json: progress }); }
-    // the cast picker (before starting, the whole book is read for its cast)
-    if (url.pathname.endsWith("/cast/find")) finds++;
-    if (url.pathname.endsWith("/cast") || url.pathname.endsWith("/cast/find")) return route.fulfill({ json: { people: [cast] } });
+    if (url.pathname.endsWith("/cast/find")) return route.fulfill({ json: { people } });
+    // a first voice each is made on the desktop; they arrive on the next look
+    if (url.pathname.endsWith("/cast/voices")) { voicesAsked++; return route.fulfill({ json: { people } }); }
+    if (url.pathname.endsWith("/cast")) {
+      if (lists++ >= 0) people.forEach((p) => { if (!p.choices) Object.assign(p, { choices: 1, picked: 0, making: false }); });
+      return route.fulfill({ json: { people } });
+    }
     if (url.pathname.endsWith("/start")) { starts++; return route.fulfill({ json: progress }); }
-    if (url.pathname.endsWith("/more")) { cast = { ...cast, choices: cast.choices + 3 }; return route.fulfill({ json: { person: cast } }); }
-    const pick = url.pathname.match(/\/pick\/(\d+)$/);
-    if (pick) { cast = { ...cast, picked: Number(pick[1]) }; picks.push(Number(pick[1])); return route.fulfill({ json: { person: cast, redo: 4 } }); }
+    const who = (n: string) => people.find((p) => p.name === decodeURIComponent(n))!;
+    const m = url.pathname.match(/\/cast\/([^/]+)\/more$/);
+    if (m) { const p = who(m[1]); more.push(`${p.name}:${url.searchParams.get("n")}`); p.choices++; return route.fulfill({ json: { person: p } }); }
+    const pick = url.pathname.match(/\/cast\/([^/]+)\/pick\/(\d+)$/);
+    if (pick) { const p = who(pick[1]); p.picked = Number(pick[2]); picks.push([p.name, p.picked]); return route.fulfill({ json: { person: p, redo: 0 } }); }
     const clip = url.pathname.match(/\/clip\/(\d+)$/) ?? url.pathname.match(/\/cast\/[^/]+\/(\d+)$/);
     if (clip) {
       // the first part asked for isn't ready the first time: the phone waits and asks again
@@ -759,14 +769,11 @@ test("desktop audiobook: sends the book from here, streams paragraphs as they're
   // ask again quickly when a part isn't ready (after the page has loaded for good)
   await page.evaluate(async () => (await import("/src/narrator.ts")).setDesktopWait(200));
   const frame = await openBook(page);
-  // Chatterbox is the voice in Settings: the first play asks first (the cost), nothing is sent yet
+
+  // Chatterbox is the voice in Settings: the audiobook button opens its setup; the book goes over, paused
   await page.getByRole("button", { name: "Read aloud" }).click();
-  await expect(page.getByText(/about \$2–6/)).toBeVisible();
-  expect(sent).toHaveLength(0);
-  await expect(page.getByRole("group", { name: "Read this book with" }).getByRole("button", { name: "Chatterbox" })).toHaveAttribute("aria-pressed", "true");
-  await page.getByRole("button", { name: "Pick voices" }).click();
-  // sent paused; voices are picked first, then it starts
-  await expect(page.getByRole("dialog", { name: "Voices" }).getByText("Pick voices")).toBeVisible();
+  const setup = page.getByRole("dialog", { name: "Audiobook setup" });
+  await expect(setup).toBeVisible();
   await expect.poll(() => sent.length).toBe(1);
   expect(sent[0].run).toBe(false);
   expect(sent[0].startAt).toBe(0);
@@ -776,35 +783,48 @@ test("desktop audiobook: sends the book from here, streams paragraphs as they're
   expect(sent[0].chunks[0].pause).toBe(0);
   expect(Math.max(...sent[0].chunks.map((c) => c.pause))).toBeGreaterThanOrEqual(2500);
 
-  // the cast: a character with no voices gets three made on opening; hear one, pick it, make more
-  await page.getByRole("button", { name: /Maren Holt.*12 lines · no voice yet/ }).click();
-  await page.getByRole("button", { name: "Play voice 2" }).click();
-  await page.getByRole("button", { name: "Pick" }).nth(1).click();
-  await expect(page.getByText(/4 paragraphs with Maren Holt are being made again/)).toBeVisible();
-  expect(picks).toEqual([1]);
-  await page.getByRole("button", { name: "Make 3 more" }).click();
-  await expect(page.getByRole("button", { name: "Play voice 6" })).toBeVisible();
-  // back: the list at once, with the pick, without reading the book for its cast again
-  await page.getByRole("button", { name: "Back to the cast" }).click();
-  await expect(page.getByRole("button", { name: /voice 2/ })).toBeVisible();
-  expect(finds).toBe(1);
-  // starting the audiobook starts reading too
-  await page.getByRole("button", { name: "Start the audiobook" }).click();
-  await expect(page.getByRole("dialog", { name: "Voices" })).toHaveCount(0);
+  // voices: each character, who they are (no spoilers), a voice made for each as they arrive
+  await expect(setup.locator('[aria-current="step"]')).toHaveText("2 Voices");
+  await expect(setup.getByText("The lighthouse keeper at Gull Point")).toBeVisible();
+  await expect(setup.getByText(/Female, about forty-five, from Cornwall/)).toBeVisible();
+  expect(voicesAsked).toBe(1);
+  await expect(setup.getByRole("button", { name: "Play Maren Holt’s voice" })).toBeEnabled({ timeout: 6000 });
+  await setup.getByRole("button", { name: "Play Tobias’s voice" }).click();
+  // try another for one, while the other can still be heard; then go back to the first
+  await setup.locator(".setup-person").filter({ hasText: "Maren Holt" }).getByRole("button", { name: "Try another" }).click();
+  await expect(setup.getByRole("group", { name: "Maren Holt’s voices" }).getByRole("button", { name: "Voice 2" })).toHaveAttribute("aria-pressed", "true");
+  expect(more).toEqual(["Maren Holt:1"]);
+  await setup.getByRole("button", { name: "Play Tobias’s voice" }).click();
+  await setup.getByRole("group", { name: "Maren Holt’s voices" }).getByRole("button", { name: "Voice 1" }).click();
+  await expect(setup.getByRole("group", { name: "Maren Holt’s voices" }).getByRole("button", { name: "Voice 1" })).toHaveAttribute("aria-pressed", "true");
+  expect(picks).toEqual([["Maren Holt", 1], ["Maren Holt", 0]]);
+
+  // it can be closed at any step; opening it again picks up where it was
+  await setup.getByRole("button", { name: "Close" }).click();
+  await expect(setup).toHaveCount(0);
+  await page.getByRole("button", { name: "Read aloud" }).click();
+  await expect(setup.locator('[aria-current="step"]')).toHaveText("2 Voices");
+  expect(sent).toHaveLength(1); // not sent again
+  expect(starts).toBe(0);
+
+  // Next: made on the desktop, one bar for the whole book (performance and audio together)
+  await setup.getByRole("button", { name: "Next" }).click();
+  await expect(setup.locator('[aria-current="step"]')).toHaveText("3 Making");
   expect(starts).toBe(1);
+  await expect(setup.getByRole("progressbar", { name: "Making the audiobook" })).toHaveAttribute("aria-valuenow", "8");
+  await expect(setup.getByText("Now: performing the next part, 88% done")).toBeVisible();
+  await expect(setup.getByText(/Making: 3 of 40 paragraphs ready \(7%\)/)).toBeVisible();
+  await setup.getByRole("button", { name: "Listen" }).click();
+  await expect(setup).toHaveCount(0);
   await expect(page.getByText(/desktop is still making this part/)).toBeVisible();
   await expect(frame.locator(".tts-current")).toHaveText("The Keeper", { timeout: 10_000 });
   await expect(frame.locator(".tts-current")).toContainText("Maren Holt", { timeout: 10_000 });
-  // the voices button on the read-aloud bar: the audiobook's progress, and the same cast later
+  // the voices button on the read-aloud bar: the step it's on, and the setup again
   await page.locator(".listen-bar").getByRole("button", { name: "Voices" }).click();
-  await expect(page.getByText(/Making: 3 of 40 paragraphs ready \(7%\)/)).toBeVisible();
-  // the step it's on, with its own bar
   await expect(page.getByRole("progressbar", { name: "Generating performance audio" })).toHaveAttribute("aria-valuenow", "75");
-  await page.getByRole("button", { name: "Character voices" }).click();
-  await expect(page.getByText("Your cast")).toBeVisible();
-  // back, on the list, goes back to the book
-  await page.getByRole("button", { name: "Back to the book" }).click();
-  await expect(page.getByRole("dialog", { name: "Voices" })).toHaveCount(0);
+  await page.getByRole("button", { name: "Audiobook setup" }).click();
+  await expect(setup.locator('[aria-current="step"]')).toHaveText("3 Making");
+  await setup.getByRole("button", { name: "Close" }).click();
   await page.getByRole("button", { name: "Stop reading aloud" }).click();
   expect(google).toBe(0);
   expect(headers.every((h) => h["x-desktop-token"] === "desk-code" && !("x-goog-api-key" in h))).toBe(true);

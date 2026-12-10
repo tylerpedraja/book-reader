@@ -2,7 +2,7 @@ import ePub, { type Rendition } from "epubjs";
 import { bookBytes, coverBlob, db, getSettings, saveSettings, type BookRec, type ListenAt, type VoiceEngine } from "../db";
 import { formatUsd, totals } from "../cost";
 import { createNarrator, type Chunk, type Place } from "../narrator";
-import { bookProgress, pauseBook, sendBook, startBook, type DesktopBook } from "../desktop";
+import { bookProgress, pauseBook, sendBook, type DesktopBook } from "../desktop";
 import { log } from "../log";
 import { createDirector } from "../director";
 import { blockElements } from "../tts";
@@ -10,7 +10,7 @@ import { getChapters } from "../epub";
 import { ensureSummaries, type Position } from "../ai";
 import { createChat } from "./chat";
 import { createSearchPanel } from "./search-panel";
-import { openCast } from "./cast";
+import { openSetup } from "./setup";
 import { showProgress } from "./progress";
 import { flash, locate, openPeek } from "./peek";
 import { takePendingJump, setPendingJump, type Hit } from "../search";
@@ -502,7 +502,7 @@ export async function readerView(root: HTMLElement, bookId: string) {
     }
 
     /** Have the desktop make this book's audiobook (from here on first), and read aloud with it. It's sent
-     *  paused: the voices are picked first (openCast), and that starts it. */
+     *  paused: the setup picks the voices first (openSetup), and its Next starts it. */
     async function useDesktop(on: boolean): Promise<DesktopBook | undefined> {
       if (narrator.state() !== "idle") narrator.stop();
       let p: DesktopBook | undefined;
@@ -524,8 +524,11 @@ export async function readerView(root: HTMLElement, bookId: string) {
     async function startHere() {
       if (narrator.state() !== "idle") return narrator.toggle();
       const s = await getSettings();
-      // Chatterbox, but this book's audiobook isn't made yet: pick the voices (and see the cost) first
-      if (engine() === "chatterbox" && !bookRec.desktopAudio) return voiceMenu();
+      // Chatterbox, but this book's audiobook isn't under way: its setup first (picks up where it was left)
+      if (engine() === "chatterbox") {
+        const p = bookRec.desktopAudio ? await bookProgress(bookId).catch(() => null) : undefined;
+        if (p !== null && (!p || (!p.running && p.done === 0))) return setup();
+      }
       if (!s.geminiKey && !bookRec.desktopAudio) {
         toast("Add your Gemini API key in Settings.", 5000);
         return;
@@ -762,6 +765,15 @@ export async function readerView(root: HTMLElement, bookId: string) {
     showProgress(bookId, el, p, (t) => { if (t !== said) log("info", `desktop book: ${(said = t)}`); });
   }
 
+  /** The audiobook's setup (characters, their voices, then making it); the book goes to the desktop first if it isn't there. */
+  function setup(step?: "voices") {
+    openSetup(root, bookId, {
+      prepare: bookRec.desktopAudio ? undefined : async () => { await listen.useDesktop(true); },
+      onListen: () => void listen.startHere(),
+      step,
+    });
+  }
+
   /** What reads this book aloud: its own choice, else Chatterbox once its audiobook was made, else Settings. */
   function engine(): VoiceEngine {
     const e = bookRec.voiceEngine ?? (bookRec.desktopAudio ? "chatterbox" : settings.voiceEngine);
@@ -783,24 +795,10 @@ export async function readerView(root: HTMLElement, bookId: string) {
       popover.replaceChildren(...voiceRows());
     };
     const action = e === "gemini" ? ""
-      : bookRec.desktopAudio
-        ? h("button", { class: "btn small", onclick: () => { closePopover(); openCast(root, bookId); } }, "Character voices")
-        : h("button", {
-          class: "btn small primary",
-          onclick: async (ev: Event) => {
-            const b = ev.currentTarget as HTMLButtonElement;
-            b.disabled = true;
-            note.textContent = "Sending the book to the desktop…";
-            try {
-              await listen.useDesktop(true);
-              closePopover();
-              // voices first; starting the audiobook starts reading too
-              openCast(root, bookId, undefined, async () => { await startBook(bookId); void listen.startHere(); });
-            } catch (err) { b.disabled = false; note.textContent = (err as Error).message; }
-          },
-        }, "Pick voices");
+      : h("button", { class: `btn small${bookRec.desktopAudio ? "" : " primary"}`, onclick: () => { closePopover(); setup(); } },
+        bookRec.desktopAudio ? "Audiobook setup" : "Set up audiobook");
     if (e === "gemini") note.textContent = "Google’s voice, made as you listen.";
-    else if (!bookRec.desktopAudio) note.textContent = "The desktop makes this book’s audiobook, a voice for each character: about $2–6. Pick the voices first.";
+    else if (!bookRec.desktopAudio) note.textContent = "The desktop makes this book’s audiobook, a voice for each character: about $2–6. Set it up first.";
     else showProgress(bookId, note);
     return [
       h("div", { class: "pop-row" },

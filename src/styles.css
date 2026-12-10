@@ -473,3 +473,18 @@ a { color: var(--accent); }
 .stage-track { height: 6px; border-radius: 3px; background: var(--line2); overflow: hidden; }
 .stage-fill { height: 100%; background: var(--accent); border-radius: 3px; transition: width 0.4s ease; }
 .cast-wait { margin-top: 8px; }
+
+/* the audiobook's setup: characters → voices → making */
+.setup-steps { display: flex; gap: 6px; list-style: none; margin: 0; padding: 10px 16px 2px; font-size: 13px; color: var(--muted); }
+.setup-steps li { flex: 1; text-align: center; padding: 6px 4px; border-radius: 8px; background: var(--line2); }
+.setup-steps li.current { background: var(--accent-soft); color: var(--accent); font-weight: 600; }
+.setup-person { display: flex; flex-direction: column; gap: 8px; padding: 12px 14px; border-bottom: 1px solid var(--line); }
+.setup-person:last-child { border-bottom: none; }
+.setup-who { display: flex; flex-direction: column; gap: 3px; }
+.setup-about { font-size: 15px; }
+.setup-voice { line-height: 1.4; }
+.setup-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.setup-making { font-style: italic; }
+.setup-earlier { display: flex; gap: 4px; margin-left: auto; }
+.setup-earlier .chip { min-width: 30px; height: 30px; border-radius: 15px; border: 1px solid var(--line); background: var(--surface); color: inherit; font: inherit; font-size: 13px; }
+.setup-earlier .chip[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: #fff; }
