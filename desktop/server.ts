@@ -355,18 +355,19 @@ function who(cast: Cast, name: string) {
 
 const unquoted = new Map<string, boolean>(); // per book: speech written without quote marks
 /** Direct paragraphs [from the list] that aren't directed yet; returns when all of them are. */
-async function direct(b: Book, list: number[], stop: () => boolean) {
+/** [quiet]: directing ahead while another part is voiced (the progress shown stays the voicing's). */
+async function direct(b: Book, list: number[], stop: () => boolean, quiet = false) {
   const dirs = readJson<Record<number, Stretch[]>>(directionsFile(b), {});
   const cast = readJson<Cast>(castFile(b), { people: [], aliases: {} });
   const todo = list.filter((i) => !dirs[i]);
   if (!todo.length) return;
   const bases = stageBases(b);
   const people = () => cast.people.filter((c) => !bases.has(c.name)); // stages are worked out from the paragraph, not asked
-  if (!podReady) setStage(b, "gpu");
+  if (!podReady && !quiet) setStage(b, "gpu");
   await startLlama();
-  setStage(b, "direct", todo.length);
+  if (!quiet) setStage(b, "direct", todo.length);
   for (let k = 0; k < todo.length && !stop();) {
-    stageDone(b, k);
+    if (!quiet) stageDone(b, k);
     const batch: number[] = [];
     let chars = 0;
     while (k < todo.length && (batch.length === 0 || chars + b.chunks[todo[k]].text.length <= 1200) && (batch.length === 0 || todo[k] === batch[batch.length - 1] + 1)) {
@@ -778,17 +779,26 @@ async function work() {
       const stop = () => !b.running || b.version !== v;
       lastPodBook = b;
       try {
-        // the first stretch is short, so listening can start soon; after that, about an hour of reading at a go
+        // parts in listening order: the first short, so listening starts soon, the next a little longer, then about an
+        // hour of reading at a go. Each next part is directed while this one is voiced, so the voice never waits on it.
         const pending = order(b).filter((i) => !isDone(b, i));
-        const firstRun = pending.length === b.chunks.length;
-        let chars = 0;
-        const window: number[] = [];
-        for (const i of pending) { window.push(i); chars += b.chunks[i].text.length; if (chars >= (firstRun ? 4000 : 50_000)) break; }
+        const made = b.chunks.length - pending.length;
+        const cut = (from: number, size: number) => {
+          const part: number[] = [];
+          let chars = 0;
+          for (let k = from; k < pending.length; k++) { part.push(pending[k]); chars += b.chunks[pending[k]].text.length; if (chars >= size) break; }
+          return part;
+        };
+        const sizeAt = (n: number) => (n < 20 ? 4000 : n < 120 ? 15_000 : 50_000); // by paragraphs made (or about to be) before it
+        const window = cut(0, sizeAt(made));
+        const next = cut(window.length, sizeAt(made + window.length));
         log(`${b.title}: directing paragraphs ${window[0]}–${window[window.length - 1]} (${window.length})`);
-        await direct(b, window, stop);
+        await direct(b, window, stop); // already done if it was directed ahead
         if (stop()) continue;
-        log(`${b.title}: voicing them`);
-        await voice(b, window, stop);
+        log(`${b.title}: voicing them${next.length ? `, directing the next ${next.length} meanwhile` : ""}`);
+        const ahead = next.length ? direct(b, next, stop, true).catch((e) => log("directing ahead failed (done again in turn):", e)) : undefined;
+        try { await voice(b, window, stop); }
+        finally { await ahead; } // never two directings at once
         stages.delete(b.id);
         b.error = undefined;
         failures.delete(b.id);
