@@ -335,12 +335,26 @@ export async function readerView(root: HTMLElement, bookId: string) {
     const playBtn = h("button", { class: "icon-btn listen-play", "aria-label": "Pause", onclick: () => narrator.toggle() }, icon("pause", 22));
     const rateBtn = h("button", { class: "icon-btn listen-rate", "aria-label": "Reading speed", onclick: () => cycleRate() }, `${settings.ttsRate}×`);
     const locateBtn = h("button", { class: "icon-btn listen-locate", "aria-label": "Back to the voice", hidden: true, onclick: () => { following = true; locateBtn.hidden = true; if (current) follow(current, 0, true); } }, icon("locate", 20));
+    // how much of the audiobook the desktop has made, while it's making it (tap: the voices menu, with more)
+    const madeBtn = h("button", { class: "listen-made", hidden: true, onclick: () => voiceMenu() });
+    const madeTick = async () => {
+      if (!bookRec.desktopAudio || engine() !== "chatterbox") { madeBtn.hidden = true; return; }
+      const p = await bookProgress(bookId).catch(() => undefined);
+      const pct = p?.total ? Math.floor((p.done / p.total) * 100) : 0;
+      madeBtn.hidden = !p || p.done >= p.total;
+      madeBtn.textContent = `${pct}%`;
+      madeBtn.setAttribute("aria-label", `Audiobook generated: ${pct}%`);
+      madeBtn.title = p?.running ? "Generating the audiobook" : "Audiobook paused";
+      madeBtn.classList.toggle("paused", !p?.running);
+    };
+    setInterval(() => { if (!bar.hidden && bar.isConnected) void madeTick(); }, 5000);
     const bar = h("div", { class: "listen-bar", hidden: true, role: "group", "aria-label": "Reading aloud" },
       h("button", { class: "icon-btn", "aria-label": "Previous paragraph", onclick: () => narrator.skip(-1) }, icon("skipBack", 20)),
       playBtn,
       h("button", { class: "icon-btn", "aria-label": "Next paragraph", onclick: () => narrator.skip(1) }, icon("skipFwd", 20)),
       rateBtn,
       locateBtn,
+      madeBtn,
       h("button", { class: "icon-btn", "aria-label": "Voices", onclick: () => voiceMenu() }, icon("voices", 20)),
       h("button", { class: "icon-btn", "aria-label": "Stop reading aloud", onclick: () => narrator.stop() }, icon("close", 18)),
     );
@@ -376,6 +390,7 @@ export async function readerView(root: HTMLElement, bookId: string) {
       onPlace: (p) => rememberPlace(p),
       onState: (st) => {
         bar.hidden = st === "idle";
+        if (!bar.hidden) void madeTick();
         shell.classList.toggle("listening", st !== "idle");
         btn.setAttribute("aria-pressed", String(st !== "idle"));
         playBtn.replaceChildren(icon(st === "playing" || st === "loading" ? "pause" : "play", 22));
@@ -765,12 +780,11 @@ export async function readerView(root: HTMLElement, bookId: string) {
     showProgress(bookId, el, p, (t) => { if (t !== said) log("info", `desktop book: ${(said = t)}`); });
   }
 
-  /** The audiobook's setup (characters, their voices, then making it); the book goes to the desktop first if it isn't there. */
-  function setup(step?: "voices") {
+  /** Generate Audiobook (characters, then their voices); the book goes to the desktop first if it isn't there. */
+  function setup() {
     openSetup(root, bookId, {
       prepare: bookRec.desktopAudio ? undefined : async () => { await listen.useDesktop(true); },
       onListen: () => void listen.startHere(),
-      step,
     });
   }
 
@@ -796,9 +810,9 @@ export async function readerView(root: HTMLElement, bookId: string) {
     };
     const action = e === "gemini" ? ""
       : h("button", { class: `btn small${bookRec.desktopAudio ? "" : " primary"}`, onclick: () => { closePopover(); setup(); } },
-        bookRec.desktopAudio ? "Audiobook setup" : "Set up audiobook");
+        bookRec.desktopAudio ? "Character voices" : "Generate Audiobook");
     if (e === "gemini") note.textContent = "Google’s voice, made as you listen.";
-    else if (!bookRec.desktopAudio) note.textContent = "The desktop makes this book’s audiobook, a voice for each character: about $2–6. Set it up first.";
+    else if (!bookRec.desktopAudio) note.textContent = "The desktop makes this book’s audiobook, a voice for each character: about $2–6.";
     else showProgress(bookId, note);
     return [
       h("div", { class: "pop-row" },

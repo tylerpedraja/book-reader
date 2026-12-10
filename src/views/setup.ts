@@ -1,50 +1,85 @@
-// The audiobook's setup, for a book read with Chatterbox: (1) the book is read for its characters, (2) each gets a
-// voice to hear, with a few words on who they are (nothing that gives the story away), and any can be tried again
-// while the others are heard, (3) Next makes the audiobook, with one bar for it. It can be closed at any step: the
-// desktop carries on, and opening it again picks up where things are.
-import { bookProgress, castList, findCast, firstVoices, moreVoices, pickVoice, startBook, voiceChoice, type CastPerson, type DesktopBook } from "../desktop";
+// Generate Audiobook, for a book read with Chatterbox: (1) the book is read for its characters, (2) the cast as a
+// playbill, a voice made for each: tap a tile's play button to hear it, or the tile for who they are, how they should
+// sound, their takes and Try another. Generate Audiobook starts it; how far it's got shows in the read-aloud bar.
+// It can be closed at any step: the desktop carries on, and opening it again picks up where things are.
+import { bookProgress, castList, findCast, firstVoices, moreVoices, pickVoice, startBook, voiceChoice, type CastPerson } from "../desktop";
 import { h, icon } from "../ui";
 import { log } from "../log";
-import { overallText, stageBar, stageOf } from "./progress";
+import { stageBar, stageOf } from "./progress";
 
-type Step = "characters" | "voices" | "making";
+type Step = "characters" | "voices";
 
-/** One bar for making the audiobook (the whole book), and a line on the part in hand: working out its performance
- *  is the first half of each part, its audio the second. */
-export function makingBar(p: DesktopBook) {
-  const st = p.stage;
-  const f = st?.total ? st.done / st.total : 0;
-  const part = !st || st.step === "cast" ? ""
-    : st.step === "gpu" ? `Now: ${stageOf(p)!.label.toLowerCase()}`
-    : `Now: performing the next part, ${Math.round((st.step === "direct" ? f / 2 : 0.5 + f / 2) * 100)}% done`;
-  return [stageBar("Making the audiobook", p.total ? p.done / p.total : 0), part ? h("div", { class: "muted small" }, part) : ""];
+const NUMBERS = "zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen".split(" ");
+const TENS = "_ _ twenty thirty forty fifty sixty seventy eighty ninety".split(" ");
+/** "about forty-five" → 45 (words or digits). */
+function ageOf(text: string) {
+  const m = /\b(?:about|around|aged|age|roughly)\s+(\d+|[a-z]+(?:-[a-z]+)?)/i.exec(text);
+  if (!m) return undefined;
+  if (/^\d+$/.test(m[1])) return Number(m[1]);
+  const [a, b] = m[1].toLowerCase().split("-");
+  const t = TENS.indexOf(a), u = NUMBERS.indexOf(b ?? a);
+  return t > 1 ? t * 10 + (b ? Math.max(0, NUMBERS.indexOf(b)) : 0) : u >= 0 ? u : undefined;
+}
+
+/** The facts to check a voice by, from the start of its description ("Female, about forty-five, from Cornwall, soft
+ *  West Country accent. Low, weathered…"): tags for sex, age, where from and accent, and the rest as it's written. */
+export function profile(voice = "") {
+  const [first, ...more] = voice.split(/(?<=\.)\s+/);
+  const parts = first.replace(/\.$/, "").split(/,\s*/);
+  const age = ageOf(first);
+  const tags: string[] = [];
+  for (const p of parts) {
+    const t = p.trim();
+    if (/^(fe)?male$/i.test(t)) {
+      const female = /^fe/i.test(t);
+      tags.push(age !== undefined && age < 13 ? (female ? "Girl" : "Boy") : age !== undefined && age < 18 ? (female ? "Teenage girl" : "Teenage boy") : female ? "Woman" : "Man");
+    } else if (/\b(about|around|aged|age|roughly)\b/i.test(t) && age !== undefined) tags.push(`age ${age}`);
+    else if (/^from\b/i.test(t)) tags.push(t);
+    else if (/accent/i.test(t)) tags.push(t.replace(/^./, (c) => c.toUpperCase()));
+    else if (t) tags.push(t);
+  }
+  return { tags, rest: more.join(" ") };
 }
 
 export function openSetup(host: HTMLElement, bookId: string, opts: { prepare?: () => Promise<void>; onListen: () => void; step?: Step }) {
   let audio: HTMLAudioElement | undefined;
-  let playing: HTMLElement | undefined;
+  let playingName = "";
+  const onPlaying: (() => void)[] = []; // redraw what shows a play button when what's playing changes
+  const changed = () => onPlaying.forEach((f) => f());
   const stop = () => {
     audio?.pause();
     if (audio?.src) URL.revokeObjectURL(audio.src);
     audio = undefined;
-    playing?.classList.remove("playing");
-    playing = undefined;
+    if (playingName) { playingName = ""; changed(); }
   };
+  async function play(p: CastPerson, n = p.picked) {
+    const was = playingName === p.name;
+    stop();
+    if (was || n < 0) return;
+    try {
+      audio = new Audio(URL.createObjectURL(await voiceChoice(bookId, p.name, n)));
+      playingName = p.name; changed();
+      audio.onended = stop;
+      await audio.play();
+    } catch (err) { stop(); log("warn", "voice sample:", err); }
+  }
   const close = () => { stop(); sheet.remove(); };
   const steps = h("ol", { class: "setup-steps", "aria-label": "Steps" });
   const body = h("div", { class: "cast-body" });
-  const sheet = h("div", { class: "cast-sheet setup", role: "dialog", "aria-modal": "true", "aria-label": "Audiobook setup" },
-    h("div", { class: "cast-bar" }, h("div", { class: "cast-title" }, "Audiobook"),
+  const foot = h("div", { class: "setup-foot", hidden: true });
+  const sheet = h("div", { class: "cast-sheet setup", role: "dialog", "aria-modal": "true", "aria-label": "Generate Audiobook" },
+    h("div", { class: "cast-bar" }, h("div", { class: "cast-title" }, "Generate Audiobook"),
       h("button", { class: "icon-btn", "aria-label": "Close", onclick: close }, icon("close"))),
-    steps, body);
+    steps, body, foot);
   host.append(sheet);
 
   let at: Step = "characters";
-  let started = false; // the audiobook is being made (or was): the voices step ends in Done, not Next
+  let started = false; // the audiobook is being made (or was): the voices step ends in Done
   function show(step: Step) {
     at = step;
     stop();
-    const names: [Step, string][] = [["characters", "Characters"], ["voices", "Voices"], ["making", "Making"]];
+    foot.hidden = step !== "voices";
+    const names: [Step, string][] = [["characters", "Characters"], ["voices", "Voices"]];
     steps.replaceChildren(...names.map(([s, label], i) =>
       h("li", { class: s === step ? "current" : "", "aria-current": s === step ? "step" : "false" }, `${i + 1} ${label}`)));
   }
@@ -69,105 +104,135 @@ export function openSetup(host: HTMLElement, bookId: string, opts: { prepare?: (
       await opts.prepare?.();
       const p = await bookProgress(bookId);
       started = !!p && (p.running || p.done > 0);
-      if (started && opts.step !== "voices") return making();
-      await findCast(bookId);
+      await findCast(bookId); // quick once it's been read (it's only read again if that reading is out of date)
       if (sheet.isConnected) void voices();
     } catch (e) { if (sheet.isConnected) fail(e, () => void characters()); }
   }
 
-  /* ---------- 2: a voice for each ---------- */
+  /* ---------- 2: the cast, a voice each ---------- */
   async function voices() {
     show("voices");
     body.replaceChildren(h("p", { class: "muted" }, "Making a voice for each character…"));
     let people: CastPerson[];
     try { people = await firstVoices(bookId); }
     catch (e) { return fail(e, () => void voices()); }
-    const cards = new Map<string, { el: HTMLElement; p: CastPerson; busy: boolean }>();
-    const list = h("div", { class: "cast-list" });
-    const card = (p: CastPerson) => {
-      const c = cards.get(p.name) ?? { el: h("div"), p, busy: false };
-      c.p = p;
-      const play = (n: number, b?: HTMLElement) => async () => {
-        const was = playing === b;
-        stop();
-        if (was) return;
-        try {
-          audio = new Audio(URL.createObjectURL(await voiceChoice(bookId, p.name, n)));
-          if (b) { playing = b; b.classList.add("playing"); }
-          audio.onended = stop;
-          await audio.play();
-        } catch (err) { stop(); log("warn", "voice sample:", err); }
-      };
-      const pick = async (n: number) => {
-        c.busy = true; draw();
-        try { c.p = (await pickVoice(bookId, p.name, n)).person; } catch (err) { log("warn", "pick:", err); }
-        c.busy = false; draw();
-        void play(n)();
-      };
-      const draw = () => {
-        const q = c.p;
-        const ready = q.choices > 0 && q.picked >= 0;
-        const playBtn = h("button", { class: "btn small cast-play", "aria-label": `Play ${q.name}’s voice`, disabled: !ready }, icon("play", 16), "Play");
-        playBtn.onclick = play(q.picked, playBtn);
-        const next = c.el.cloneNode(false) as HTMLElement;
-        next.className = "setup-person";
-        next.replaceChildren(
-          h("div", { class: "setup-who" },
-            h("div", {}, h("span", { class: "strong" }, q.name), h("span", { class: "muted small" }, ` · ${q.lines.toLocaleString()} ${q.lines === 1 ? "line" : "lines"}`)),
-            q.about ? h("div", { class: "setup-about" }, q.about) : "",
-            // how they should sound (sex, age, where from and accent, pitch, texture, habits of speech): to check the voice by
-            q.voice ? h("div", { class: "muted small setup-voice" }, q.voice) : ""),
-          !ready || c.busy
-            ? h("div", { class: "muted small setup-making" }, c.busy ? "Making…" : "Making a voice…")
-            : h("div", { class: "setup-actions" },
-              playBtn,
-              h("button", {
-                class: "btn small", onclick: async () => {
-                  stop(); c.busy = true; draw();
-                  try { const r = await moreVoices(bookId, q.name, 1); c.p = r.person; await pick(c.p.choices - 1); return; }
-                  catch (err) { log("warn", "another voice:", err); }
-                  c.busy = false; draw();
-                },
-              }, "Try another"),
-              // earlier voices, to go back to
-              q.choices > 1 ? h("div", { class: "setup-earlier", role: "group", "aria-label": `${q.name}’s voices` },
-                [...Array(q.choices).keys()].map((n) => h("button", {
-                  class: "chip", "aria-pressed": String(n === q.picked), "aria-label": `Voice ${n + 1}`,
-                  onclick: () => (n === q.picked ? play(n)() : pick(n)),
-                }, String(n + 1)))) : ""),
-        );
-        c.el.replaceWith(next);
-        c.el = next;
-      };
-      cards.set(p.name, c);
-      draw();
-      return c.el;
+    const cast = new Map<string, { p: CastPerson; busy: boolean; tile: HTMLElement }>();
+    const grid = h("div", { class: "playbill" });
+    let open: string | undefined; // whose sheet is up
+    const detail = h("div", { class: "person-sheet-wrap", hidden: true });
+
+    const playBtn = (q: CastPerson, big = false) => {
+      const on = playingName === q.name;
+      return h("button", {
+        class: `play-dot${big ? " big" : ""}${on ? " on" : ""}`, "aria-label": `${on ? "Stop" : "Play"} ${q.name}’s voice`,
+        disabled: q.picked < 0,
+        onclick: (e: Event) => { e.stopPropagation(); void play(q); },
+      }, icon(on ? "pause" : "play", big ? 20 : 14));
     };
-    const nextBtn = h("button", {
-      class: "btn primary block", onclick: async () => {
-        stop();
-        if (started) return making();
-        nextBtn.disabled = true;
-        try { await startBook(bookId); started = true; log("info", "audiobook: started after setup"); making(); }
-        catch (e) { nextBtn.disabled = false; note.textContent = (e as Error).message; }
+    const tags = (q: CastPerson) => h("div", { class: "chips" }, profile(q.voice).tags.map((t) => h("span", { class: "chip-tag" }, t)));
+
+    function tile(name: string) {
+      const c = cast.get(name)!, q = c.p;
+      const ready = q.picked >= 0 && !c.busy;
+      const el = h("div", {
+        class: `bill${open === name ? " on" : ""}${ready ? "" : " dim"}`, role: "button", tabindex: "0", "aria-label": `${q.name}: details and voices`,
+        onclick: () => openPerson(name),
       },
-    }, started ? "Done" : "Next");
+        ready ? playBtn(q) : "",
+        h("div", { class: "bill-name" }, q.name),
+        tags(q),
+        q.about ? h("div", { class: "bill-about" }, q.about) : "",
+        profile(q.voice).rest ? h("div", { class: "bill-desc" }, profile(q.voice).rest) : "",
+        ready ? h("div", { class: "muted small" }, `${q.lines.toLocaleString()} ${q.lines === 1 ? "line" : "lines"}`)
+          : h("div", { class: "muted small" }, h("span", { class: "spin" }), c.busy ? "Making…" : "Making a voice…"),
+      );
+      c.tile.replaceWith(el);
+      c.tile = el;
+    }
+
+    async function pick(name: string, n: number) {
+      const c = cast.get(name)!;
+      c.busy = true; redraw(name);
+      try { c.p = (await pickVoice(bookId, name, n)).person; } catch (err) { log("warn", "pick:", err); }
+      c.busy = false; redraw(name);
+      void play(c.p, n);
+    }
+    async function another(name: string) {
+      const c = cast.get(name)!;
+      stop(); c.busy = true; redraw(name);
+      try { c.p = (await moreVoices(bookId, name, 1)).person; return await pick(name, c.p.choices - 1); }
+      catch (err) { log("warn", "another voice:", err); }
+      c.busy = false; redraw(name);
+    }
+
+    function drawPerson() {
+      if (!open) { detail.hidden = true; return; }
+      const c = cast.get(open)!, q = c.p;
+      const { rest } = profile(q.voice);
+      detail.hidden = false;
+      detail.replaceChildren(
+        h("div", { class: "scrim", onclick: () => openPerson(undefined) }),
+        h("div", { class: "person-sheet", role: "dialog", "aria-label": q.name },
+          h("div", { class: "grab" }),
+          h("div", { class: "person-head" },
+            q.picked >= 0 && !c.busy ? playBtn(q, true) : "",
+            h("div", {}, h("div", { class: "person-name" }, q.name),
+              q.about ? h("div", { class: "muted small" }, q.about) : "")),
+          tags(q),
+          rest ? h("div", { class: "person-desc" }, rest) : "",
+          h("div", { class: "muted small" }, `${q.lines.toLocaleString()} ${q.lines === 1 ? "line" : "lines"} in the book`),
+          c.busy || q.picked < 0
+            ? h("div", { class: "muted small" }, h("span", { class: "spin" }), "Making a voice…")
+            : h("div", { class: "takes" },
+              h("span", { class: "muted small" }, "Takes"),
+              h("div", { class: "takes-list", role: "group", "aria-label": `${q.name}’s voices` },
+                [...Array(q.choices).keys()].map((n) => h("button", {
+                  class: "take", "aria-pressed": String(n === q.picked), "aria-label": `Voice ${n + 1}`,
+                  onclick: () => (n === q.picked ? play(q, n) : pick(q.name, n)),
+                }, String(n + 1)))),
+              h("button", { class: "btn small", onclick: () => another(q.name) }, "↻ Try another")),
+          h("button", { class: "btn primary block", onclick: () => openPerson(undefined) }, "Done"),
+        ),
+      );
+    }
+    function openPerson(name: string | undefined) {
+      const was = open;
+      open = name;
+      if (was && cast.has(was)) tile(was);
+      if (name) tile(name);
+      drawPerson();
+    }
+    function redraw(name: string) { tile(name); if (open === name) drawPerson(); }
+    onPlaying.length = 0;
+    onPlaying.push(() => { cast.forEach((_, n) => tile(n)); drawPerson(); });
+
+    for (const p of people) { cast.set(p.name, { p, busy: false, tile: h("div") }); grid.append(cast.get(p.name)!.tile); tile(p.name); }
+    body.replaceChildren(
+      h("p", { class: "muted small" }, `${people.length} ${people.length === 1 ? "character" : "characters"}. Tap ▶ to hear a voice, or a character for more and to try another.`),
+      grid, detail);
     const note = h("p", { class: "muted small" }, started
       ? "A new voice remakes that character’s lines."
-      : "Next makes the audiobook on your desktop: about $2–6. You can close this and read meanwhile.");
-    list.replaceChildren(...people.map(card));
-    body.replaceChildren(
-      h("p", { class: "muted small" }, "Hear each voice; Try another makes a new one while you listen to the rest."),
-      list, note, nextBtn);
+      : "Makes the audiobook on your desktop: about $2–6. Its progress shows in the read-aloud bar.");
+    const go = h("button", {
+      class: "btn primary block", onclick: async () => {
+        stop();
+        if (started) return close();
+        go.disabled = true;
+        try { await startBook(bookId); log("info", "audiobook: generating"); close(); opts.onListen(); }
+        catch (e) { go.disabled = false; note.textContent = (e as Error).message; }
+      },
+    }, started ? "Done" : "Generate Audiobook");
+    foot.replaceChildren(note, go);
+
     // voices still being made arrive as they're done
     const refresh = async () => {
-      if (!list.isConnected || at !== "voices") return;
-      if ([...cards.values()].some((c) => !c.busy && (c.p.making || c.p.choices === 0))) {
+      if (!grid.isConnected || at !== "voices") return;
+      if ([...cast.values()].some((c) => !c.busy && (c.p.making || c.p.choices === 0))) {
         const now = await castList(bookId).catch(() => undefined);
         for (const p of now ?? []) {
-          const c = cards.get(p.name);
-          if (!c) list.append(card(p));
-          else if (!c.busy && (c.p.choices !== p.choices || c.p.picked !== p.picked || c.p.making !== p.making)) { c.p = p; card(p); }
+          const c = cast.get(p.name);
+          if (!c) { cast.set(p.name, { p, busy: false, tile: h("div") }); grid.append(cast.get(p.name)!.tile); tile(p.name); }
+          else if (!c.busy && (c.p.choices !== p.choices || c.p.picked !== p.picked || c.p.making !== p.making)) { c.p = p; redraw(p.name); }
         }
       }
       setTimeout(refresh, 2000);
@@ -175,30 +240,6 @@ export function openSetup(host: HTMLElement, bookId: string, opts: { prepare?: (
     setTimeout(refresh, 2000);
   }
 
-  /* ---------- 3: making it ---------- */
-  function making() {
-    show("making");
-    const bar = h("div", {});
-    const text = h("div", { class: "muted small" });
-    body.replaceChildren(
-      bar, text,
-      h("p", { class: "muted small" }, "You can close this and read; it keeps going on your desktop. Listening can start as soon as the first part is ready."),
-      h("button", { class: "btn primary block", onclick: () => { close(); opts.onListen(); } }, "Listen"),
-      h("button", { class: "btn block", onclick: () => { started = true; void voices(); } }, "Change voices"),
-    );
-    const tick = async () => {
-      if (!bar.isConnected || at !== "making") return;
-      try {
-        const p = await bookProgress(bookId);
-        bar.replaceChildren(...(p ? makingBar(p) : []));
-        text.textContent = p ? overallText(p) : "";
-      } catch (e) { text.textContent = (e as Error).message; }
-      setTimeout(tick, 3000);
-    };
-    void tick();
-  }
-
-  if (opts.step === "voices") { started = true; void voices(); }
-  else void characters();
+  void characters();
   return { close };
 }

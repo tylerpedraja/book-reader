@@ -77,6 +77,8 @@ interface Book {
   castFound?: boolean;       // the whole book was read for its cast before starting (so voices can be picked first)
   castLines?: Record<string, number>; // roughly how often each of them speaks, from that reading
   castAbout?: Record<string, string>; // who each is when first met, in a few words that give nothing away
+  setting?: string;          // where and when the story takes place and how its people talk (so accents follow the book)
+  castVersion?: number;      // how it was read for its cast (CAST_VERSION): an older reading is done again
 }
 // stamp on everything made, so a later change of model or method never mixes into a book
 // (v4: a speaker pass decides who says each quote; text tidied and dials calmed so statements end like statements)
@@ -196,7 +198,7 @@ const MARKS_SCHEMA = { type: "object", required: ["cast", "p"], properties: {
     at: { type: "string" }, speaker: { type: "string" }, style: { type: "string" }, level: { type: "integer", minimum: 1, maximum: 5 },
     pace: { enum: ["slow", "normal", "fast"] }, pause_after: { enum: ["none", "beat", "long"] } } } } } } };
 // How a character is described: rich enough for a voice (Gemini) to get their age, accent and manner right
-const VOICE_WORDS = "25 to 45 words fixing how they always sound. Always start with sex, a specific age true to the book (a mother of grown children is not young) and where they are from with their accent, in this form: \"Female, about forty-five, from southern England, refined English gentry accent.\" (or \"Male, about thirty, from Glasgow, working-class Glaswegian accent.\"); then their pitch, texture, temperament and how they talk";
+const VOICE_WORDS = "25 to 45 words fixing how they always sound. Always start with sex, a specific age true to the book (a mother of grown children is not young) and where they are from with their accent. Where they're from is what the book says; if it doesn't say, they're from where the story is set (a family in a story set in Ohio is American; never make someone British, or anything else, without the book saying so). In this form: \"Female, about forty-five, from Ohio, warm Midwestern American accent.\" (or \"Male, about thirty, from Glasgow, working-class Glaswegian accent.\"); then their pitch, texture, temperament and how they talk";
 // The shared director, plus what the desktop voice can also do: pace and pauses
 const DESKTOP_DIRECTOR = (() => {
   const s = DIRECTOR.replace("8 to 15 words fixing how they always sound: gender, age, pitch, pace, accent, texture", VOICE_WORDS)
@@ -212,8 +214,8 @@ const CASTING = `You cast an audiobook. Some people speak in the book but have n
 const CASTING_SCHEMA = { type: "object", required: ["people"], properties: { people: { type: "array", items: { type: "object", required: ["name"], properties: { name: { type: "string" }, same_as: { type: "string" }, voice: { type: "string" } } } } } };
 
 interface Cast { people: Character[]; aliases: Record<string, string> }
-const CAST_ALL = `You cast an audiobook. Read the whole book and list every character who says words out loud at least once. Leave out the narrator who tells the story. For each give "name" (what the book calls them most), "about" (6 to 12 words: who they are when the reader first meets them, giving away nothing that happens later, e.g. "The lighthouse keeper at Gull Point"), "aliases" (every other name the book uses for them: nicknames, surnames, titles, "Mom"), "lines" (roughly how many times they speak) and "voice": ${VOICE_WORDS}. Most lines first. Reply with JSON only.`;
-const CAST_ALL_SCHEMA = { type: "object", required: ["people"], properties: { people: { type: "array", items: { type: "object", required: ["name", "about", "aliases", "lines", "voice"],
+const CAST_ALL = `You cast an audiobook. First work out from the whole book where and when it takes place and how its people talk, and give that as "setting" (e.g. "A small town in Ohio, today; American"). Then list every character who says words out loud at least once. Leave out the narrator who tells the story. For each give "name" (what the book calls them most), "about" (6 to 12 words: who they are when the reader first meets them, giving away nothing that happens later, e.g. "The lighthouse keeper at Gull Point"), "aliases" (every other name the book uses for them: nicknames, surnames, titles, "Mom"), "lines" (roughly how many times they speak) and "voice": ${VOICE_WORDS}. Most lines first. Reply with JSON only.`;
+const CAST_ALL_SCHEMA = { type: "object", required: ["setting", "people"], properties: { setting: { type: "string" }, people: { type: "array", items: { type: "object", required: ["name", "about", "aliases", "lines", "voice"],
   properties: { name: { type: "string" }, about: { type: "string" }, aliases: { type: "array", items: { type: "string" } }, lines: { type: "integer" }, voice: { type: "string" } } } } } };
 /** The whole book's speaking cast, read once by Gemini before anything is made, so the phone can have voices
  *  picked first. Added to what's already cast (nobody is renamed or dropped). Without a Gemini key, nothing. */
@@ -223,8 +225,10 @@ function castBook(b: Book) {
   if (!p) { p = readForCast(b).finally(() => castFinding.delete(b.id)); castFinding.set(b.id, p); }
   return p;
 }
+// 2: the setting is worked out first and accents follow it (before, Americans came out English)
+const CAST_VERSION = 2;
 async function readForCast(b: Book) {
-  if (b.castFound || !geminiApiKey()) return;
+  if ((b.castFound && (b.castVersion ?? 1) >= CAST_VERSION) || !geminiApiKey()) return;
   const text = b.chunks.map((c) => c.text).join("\n\n").slice(0, 3_500_000);
   log(`${b.title}: reading the whole book for its cast`);
   setStage(b, "cast");
@@ -232,7 +236,9 @@ async function readForCast(b: Book) {
   try { reply = await speechChat(b)(CAST_ALL, `Book: ${b.title}\n\n<book>\n${text}\n</book>`, 16000, CAST_ALL_SCHEMA); }
   finally { if (stages.get(b.id)?.step === "cast") stages.delete(b.id); }
   const j = JSON.parse(reply) as
-    { people?: { name: string; about?: string; aliases?: string[]; lines?: number; voice?: string }[] };
+    { setting?: string; people?: { name: string; about?: string; aliases?: string[]; lines?: number; voice?: string }[] };
+  if (j.setting?.trim()) b.setting = j.setting.trim().slice(0, 200);
+  const again = b.castFound; // read before, the older way: its descriptions are replaced
   const cast = readJson<Cast>(castFile(b), { people: [], aliases: {} });
   b.castLines ??= {};
   b.castAbout ??= {};
@@ -242,12 +248,26 @@ async function readForCast(b: Book) {
     let c = who(cast, name);
     if (!c && p.voice) { c = { name, voice: p.voice.trim().slice(0, 400) }; cast.people.push(c); }
     if (!c) continue;
+    if (again && p.voice?.trim()) {
+      const was = c.voice, now = p.voice.trim().slice(0, 400);
+      c.voice = now;
+      // who they are changed (sex, age, where from): before anything is made, their old voices go and a new one is made
+      const first = (t: string) => t.split(/(?<=\.)\s/)[0].toLowerCase();
+      if (first(was) !== first(now) && progress(b).done === 0) {
+        const all = readJson<Record<string, Choices>>(choicesFile(b), {});
+        if (all[c.name]) { delete all[c.name]; writeJson(choicesFile(b), all); }
+        fs.rmSync(choicesDir(b, c.name), { recursive: true, force: true });
+        fs.rmSync(voiceFile(b, c.name), { force: true });
+        log(`${b.title}: ${c.name} recast (${first(was)} → ${first(now)})`);
+      }
+    }
     for (const a of p.aliases ?? []) if (a.trim() && !who(cast, a.trim())) cast.aliases[a.trim().toLowerCase()] = c.name;
     b.castLines[c.name] = Math.max(b.castLines[c.name] ?? 0, Number(p.lines) || 1);
-    if (p.about?.trim() && !b.castAbout[c.name]) b.castAbout[c.name] = p.about.trim().slice(0, 120);
+    if (p.about?.trim() && (again || !b.castAbout[c.name])) b.castAbout[c.name] = p.about.trim().slice(0, 120);
   }
   writeJson(castFile(b), cast);
   b.castFound = true;
+  b.castVersion = CAST_VERSION;
   saveBook(b);
   log(`${b.title}: ${Object.keys(b.castLines).length} speaking characters found`);
 }
@@ -277,7 +297,7 @@ async function direct(b: Book, list: number[], stop: () => boolean) {
       chars += b.chunks[todo[k]].text.length; batch.push(todo[k++]);
     }
     const passages = batch.map((i) => b.chunks[i].text);
-    const req = directionRequest(b.title, "", passages, cast.people);
+    const req = directionRequest(b.setting ? `${b.title} (set in: ${b.setting})` : b.title, "", passages, cast.people);
     // the paragraphs just before, so a scene's mood and who's talking carry over
     let before = "";
     for (let i = batch[0] - 1; i >= 0 && before.length < 2500; i--) before = b.chunks[i].text + "\n\n" + before;
@@ -307,7 +327,7 @@ async function direct(b: Book, list: number[], stop: () => boolean) {
     if (unknown.length) {
       try {
         const castText = cast.people.map((c) => `- ${c.name}: ${c.voice}`).join("\n") || "(nobody yet)";
-        const j = JSON.parse(await chat(CASTING, `Book: ${b.title}\n\n<cast>\n${castText}\n</cast>\n\nNeed voices: ${unknown.join(", ")}\n\n${passages.join("\n\n")}`, 900, CASTING_SCHEMA)) as { people: { name: string; same_as?: string; voice?: string }[] };
+        const j = JSON.parse(await chat(CASTING, `Book: ${b.title}${b.setting ? `\nSetting: ${b.setting}` : ""}\n\n<cast>\n${castText}\n</cast>\n\nNeed voices: ${unknown.join(", ")}\n\n${passages.join("\n\n")}`, 900, CASTING_SCHEMA)) as { people: { name: string; same_as?: string; voice?: string }[] };
         for (const p of j.people ?? []) {
           const same = p.same_as && who(cast, p.same_as);
           if (same) cast.aliases[p.name.toLowerCase()] = same.name;

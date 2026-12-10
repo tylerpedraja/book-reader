@@ -704,7 +704,7 @@ test("screen off while reading aloud: no page turns meanwhile, the right page at
   await expect(frame.locator(".tts-current")).toBeInViewport();
 });
 
-test("desktop audiobook: set up (characters, a voice each, try another), made while you read, never sends the Gemini key", async ({ page }) => {
+test("desktop audiobook: generate (characters, a voice each, try another), made while you read, never sends the Gemini key", async ({ page }) => {
   test.skip(test.info().project.name !== "iphone", "one layout is enough");
   await page.addInitScript(() => {
     type T = HTMLMediaElement & { _t?: number };
@@ -723,6 +723,8 @@ test("desktop audiobook: set up (characters, a voice each, try another), made wh
   const people = [
     { name: "Maren Holt", about: "The lighthouse keeper at Gull Point", voice: "Female, about forty-five, from Cornwall, soft West Country accent. Low, weathered, dry and unhurried.", lines: 12, choices: 0, picked: -1, making: true },
     { name: "Tobias", about: "A boatman who brings the supplies", lines: 4, choices: 0, picked: -1, making: true },
+    // a big cast: the list scrolls to the last of them
+    ...[...Array(10).keys()].map((k) => ({ name: `Villager ${k + 1}`, about: "Someone from the village", lines: 2, choices: 0, picked: -1, making: true })),
   ];
   await page.route("https://desktop.test/**", async (route) => {
     const r = route.request();
@@ -770,10 +772,11 @@ test("desktop audiobook: set up (characters, a voice each, try another), made wh
   await page.evaluate(async () => (await import("/src/narrator.ts")).setDesktopWait(200));
   const frame = await openBook(page);
 
-  // Chatterbox is the voice in Settings: the audiobook button opens its setup; the book goes over, paused
+  // Chatterbox is the voice in Settings: the audiobook button opens Generate Audiobook; the book goes over, paused
   await page.getByRole("button", { name: "Read aloud" }).click();
-  const setup = page.getByRole("dialog", { name: "Audiobook setup" });
+  const setup = page.getByRole("dialog", { name: "Generate Audiobook" });
   await expect(setup).toBeVisible();
+  await expect(setup.getByRole("listitem")).toHaveText(["1 Characters", "2 Voices"]); // no third step: progress is in the player
   await expect.poll(() => sent.length).toBe(1);
   expect(sent[0].run).toBe(false);
   expect(sent[0].startAt).toBe(0);
@@ -783,21 +786,31 @@ test("desktop audiobook: set up (characters, a voice each, try another), made wh
   expect(sent[0].chunks[0].pause).toBe(0);
   expect(Math.max(...sent[0].chunks.map((c) => c.pause))).toBeGreaterThanOrEqual(2500);
 
-  // voices: each character, who they are (no spoilers), a voice made for each as they arrive
+  // voices: the cast as a playbill, each tile with who they are, how they should sound in plain words, and a play button
   await expect(setup.locator('[aria-current="step"]')).toHaveText("2 Voices");
-  await expect(setup.getByText("The lighthouse keeper at Gull Point")).toBeVisible();
-  await expect(setup.getByText(/Female, about forty-five, from Cornwall/)).toBeVisible();
+  const maren = setup.locator(".bill").filter({ hasText: "Maren Holt" });
+  await expect(maren.getByText("The lighthouse keeper at Gull Point")).toBeVisible();
+  await expect(maren.locator(".chip-tag")).toHaveText(["Woman", "age 45", "from Cornwall", "Soft West Country accent"]);
+  await expect(maren.getByText("Low, weathered, dry and unhurried.")).toBeVisible();
   expect(voicesAsked).toBe(1);
   await expect(setup.getByRole("button", { name: "Play Maren Holt’s voice" })).toBeEnabled({ timeout: 6000 });
+  // a big cast scrolls to the last of them
+  await setup.getByText("Villager 10").scrollIntoViewIfNeeded();
+  await expect(setup.getByText("Villager 10")).toBeInViewport();
+  await expect(setup.getByRole("button", { name: "Generate Audiobook" })).toBeInViewport(); // the button stays put below the list
   await setup.getByRole("button", { name: "Play Tobias’s voice" }).click();
-  // try another for one, while the other can still be heard; then go back to the first
-  await setup.locator(".setup-person").filter({ hasText: "Maren Holt" }).getByRole("button", { name: "Try another" }).click();
-  await expect(setup.getByRole("group", { name: "Maren Holt’s voices" }).getByRole("button", { name: "Voice 2" })).toHaveAttribute("aria-pressed", "true");
+  // a tile opens its sheet: try another while the others can still be heard; then go back to the first take
+  await maren.click();
+  const sheet = setup.getByRole("dialog", { name: "Maren Holt" });
+  await expect(sheet.locator(".chip-tag")).toHaveText(["Woman", "age 45", "from Cornwall", "Soft West Country accent"]);
+  await sheet.getByRole("button", { name: "Try another" }).click();
+  await expect(sheet.getByRole("group", { name: "Maren Holt’s voices" }).getByRole("button", { name: "Voice 2" })).toHaveAttribute("aria-pressed", "true");
   expect(more).toEqual(["Maren Holt:1"]);
-  await setup.getByRole("button", { name: "Play Tobias’s voice" }).click();
-  await setup.getByRole("group", { name: "Maren Holt’s voices" }).getByRole("button", { name: "Voice 1" }).click();
-  await expect(setup.getByRole("group", { name: "Maren Holt’s voices" }).getByRole("button", { name: "Voice 1" })).toHaveAttribute("aria-pressed", "true");
+  await sheet.getByRole("group", { name: "Maren Holt’s voices" }).getByRole("button", { name: "Voice 1" }).click();
+  await expect(sheet.getByRole("group", { name: "Maren Holt’s voices" }).getByRole("button", { name: "Voice 1" })).toHaveAttribute("aria-pressed", "true");
   expect(picks).toEqual([["Maren Holt", 1], ["Maren Holt", 0]]);
+  await sheet.getByRole("button", { name: "Done" }).click();
+  await expect(sheet).toBeHidden();
 
   // it can be closed at any step; opening it again picks up where it was
   await setup.getByRole("button", { name: "Close" }).click();
@@ -807,23 +820,20 @@ test("desktop audiobook: set up (characters, a voice each, try another), made wh
   expect(sent).toHaveLength(1); // not sent again
   expect(starts).toBe(0);
 
-  // Next: made on the desktop, one bar for the whole book (performance and audio together)
-  await setup.getByRole("button", { name: "Next" }).click();
-  await expect(setup.locator('[aria-current="step"]')).toHaveText("3 Making");
-  expect(starts).toBe(1);
-  await expect(setup.getByRole("progressbar", { name: "Making the audiobook" })).toHaveAttribute("aria-valuenow", "8");
-  await expect(setup.getByText("Now: performing the next part, 88% done")).toBeVisible();
-  await expect(setup.getByText(/Making: 3 of 40 paragraphs ready \(7%\)/)).toBeVisible();
-  await setup.getByRole("button", { name: "Listen" }).click();
+  // Generate Audiobook: starts it on the desktop, closes, and reads; how far it's got shows in the read-aloud bar
+  await setup.getByRole("button", { name: "Generate Audiobook" }).click();
   await expect(setup).toHaveCount(0);
+  expect(starts).toBe(1);
   await expect(page.getByText(/desktop is still making this part/)).toBeVisible();
   await expect(frame.locator(".tts-current")).toHaveText("The Keeper", { timeout: 10_000 });
   await expect(frame.locator(".tts-current")).toContainText("Maren Holt", { timeout: 10_000 });
-  // the voices button on the read-aloud bar: the step it's on, and the setup again
+  await expect(page.locator(".listen-bar").getByRole("button", { name: "Audiobook generated: 7%" })).toBeVisible();
+  // the voices button on the read-aloud bar: the step it's on, and the character voices again
   await page.locator(".listen-bar").getByRole("button", { name: "Voices" }).click();
   await expect(page.getByRole("progressbar", { name: "Generating performance audio" })).toHaveAttribute("aria-valuenow", "75");
-  await page.getByRole("button", { name: "Audiobook setup" }).click();
-  await expect(setup.locator('[aria-current="step"]')).toHaveText("3 Making");
+  await page.getByRole("button", { name: "Character voices" }).click();
+  await expect(setup.locator('[aria-current="step"]')).toHaveText("2 Voices");
+  await expect(setup.getByRole("button", { name: "Done", exact: true })).toBeVisible();
   await setup.getByRole("button", { name: "Close" }).click();
   await page.getByRole("button", { name: "Stop reading aloud" }).click();
   expect(google).toBe(0);
