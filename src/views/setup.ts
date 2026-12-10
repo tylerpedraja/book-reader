@@ -117,13 +117,21 @@ export function openSetup(host: HTMLElement, bookId: string, opts: { prepare?: (
     let open: string | undefined; // whose sheet is up
     const detail = h("div", { class: "person-sheet-wrap", hidden: true });
 
+    /** A play button; its state changes in place when what's playing changes (nothing is rebuilt under the finger). */
+    const playState = (b: HTMLElement) => {
+      const name = b.dataset.name!, on = playingName === name;
+      if (b.classList.contains("on") === on && b.firstChild) return;
+      b.classList.toggle("on", on);
+      b.setAttribute("aria-label", `${on ? "Stop" : "Play"} ${name}’s voice`);
+      b.replaceChildren(icon(on ? "pause" : "play", b.classList.contains("big") ? 20 : 14));
+    };
     const playBtn = (q: CastPerson, big = false) => {
-      const on = playingName === q.name;
-      return h("button", {
-        class: `play-dot${big ? " big" : ""}${on ? " on" : ""}`, "aria-label": `${on ? "Stop" : "Play"} ${q.name}’s voice`,
-        disabled: q.picked < 0,
-        onclick: (e: Event) => { e.stopPropagation(); void play(q); },
-      }, icon(on ? "pause" : "play", big ? 20 : 14));
+      const b = h("button", {
+        class: `play-dot${big ? " big" : ""}`, "data-name": q.name, disabled: q.picked < 0,
+        onclick: (e: Event) => { e.stopPropagation(); void play(cast.get(q.name)?.p ?? q); },
+      });
+      playState(b);
+      return b;
     };
     const tags = (q: CastPerson) => h("div", { class: "chips" }, profile(q.voice).tags.map((t) => h("span", { class: "chip-tag" }, t)));
 
@@ -145,17 +153,19 @@ export function openSetup(host: HTMLElement, bookId: string, opts: { prepare?: (
       c.tile = el;
     }
 
+    /** One tap: that take is marked and heard at once; the desktop is told meanwhile (nothing is redrawn). */
     async function pick(name: string, n: number) {
       const c = cast.get(name)!;
-      c.busy = true; redraw(name);
-      try { c.p = (await pickVoice(bookId, name, n)).person; } catch (err) { log("warn", "pick:", err); }
-      c.busy = false; redraw(name);
+      c.p = { ...c.p, picked: n };
+      if (open === name) detail.querySelectorAll<HTMLElement>(".take").forEach((b, k) => b.setAttribute("aria-pressed", String(k === n)));
       void play(c.p, n);
+      try { const r = (await pickVoice(bookId, name, n)).person; c.p = { ...r, picked: cast.get(name)!.p.picked }; }
+      catch (err) { log("warn", "pick:", err); }
     }
     async function another(name: string) {
       const c = cast.get(name)!;
       stop(); c.busy = true; redraw(name);
-      try { c.p = (await moreVoices(bookId, name, 1)).person; return await pick(name, c.p.choices - 1); }
+      try { c.p = (await moreVoices(bookId, name, 1)).person; c.busy = false; redraw(name); return await pick(name, c.p.choices - 1); }
       catch (err) { log("warn", "another voice:", err); }
       c.busy = false; redraw(name);
     }
@@ -188,7 +198,8 @@ export function openSetup(host: HTMLElement, bookId: string, opts: { prepare?: (
               h("div", { class: "takes-list", role: "group", "aria-label": `${q.name}’s voices` },
                 [...Array(q.choices).keys()].map((n) => h("button", {
                   class: "take", "aria-pressed": String(n === q.picked), "aria-label": `Voice ${n + 1}`,
-                  onclick: () => (n === q.picked ? play(q, n) : pick(q.name, n)),
+                  // what's picked now (not when this was drawn): else a tap on a take only played it
+                  onclick: () => { const now = cast.get(q.name)!.p; return n === now.picked ? play(now, n) : pick(q.name, n); },
                 }, String(n + 1)))),
               h("button", { class: "btn small", onclick: () => another(q.name) }, "↻ Try another"))),
         h("div", { class: "person-foot" }, h("button", { class: "btn primary block", onclick: shut }, "Done")),
@@ -224,7 +235,7 @@ export function openSetup(host: HTMLElement, bookId: string, opts: { prepare?: (
     }
     function redraw(name: string) { tile(name); if (open === name) drawPerson(); }
     onPlaying.length = 0;
-    onPlaying.push(() => { cast.forEach((_, n) => tile(n)); drawPerson(); });
+    onPlaying.push(() => sheet.querySelectorAll<HTMLElement>(".play-dot").forEach(playState));
 
     for (const p of people) { cast.set(p.name, { p, busy: false, tile: h("div") }); grid.append(cast.get(p.name)!.tile); tile(p.name); }
     body.replaceChildren(

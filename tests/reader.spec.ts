@@ -814,7 +814,10 @@ test("desktop audiobook: generate (characters, a voice each, try another), made 
   await sheet.getByRole("button", { name: "Try another" }).click();
   await expect(sheet.getByRole("group", { name: "Maren Holt’s voices" }).getByRole("button", { name: "Voice 2" })).toHaveAttribute("aria-pressed", "true");
   expect(more).toEqual(["Maren Holt:1"]);
+  // one tap picks a take, marked at once, with nothing rebuilt under the finger (it flickered and took two taps)
+  await sheet.evaluate((el) => { (el as HTMLElement).dataset.same = "1"; });
   await sheet.getByRole("group", { name: "Maren Holt’s voices" }).getByRole("button", { name: "Voice 1" }).click();
+  await expect(setup.locator('[role="dialog"][data-same="1"]')).toHaveCount(1);
   await expect(sheet.getByRole("group", { name: "Maren Holt’s voices" }).getByRole("button", { name: "Voice 1" })).toHaveAttribute("aria-pressed", "true");
   expect(picks).toEqual([["Maren Holt", 1], ["Maren Holt", 0]]);
   await sheet.getByRole("button", { name: "Done" }).click();
