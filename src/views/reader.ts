@@ -202,6 +202,27 @@ export async function readerView(root: HTMLElement, bookId: string) {
   } as never);
   styleBook(rendition, settings.theme, settings.fontSize, settings.uniformStyle);
 
+  /* ---------- your place ---------- */
+  // Your place is the first words of the page you last turned to (bookRec.cfi). Only reading moves it:
+  // turning a page, the slider, contents, a link, a search hit, the voice. The screen changing shape
+  // (Duo folded or opened, one page or two, rotation, fonts arriving, the app reopened) lays the book
+  // out again and shows the page holding those same words; it never saves the new page's start,
+  // which would creep backwards a little every time.
+  let movedAt = 0;
+  const reading = () => { movedAt = Date.now(); };
+  const byReading = () => Date.now() - movedAt < 5000;
+  let refitTimer = 0;
+  /** After the layout changed: show the kept place again (once things stop moving). */
+  function refit() {
+    movedAt = 0;
+    clearTimeout(refitTimer);
+    refitTimer = window.setTimeout(() => {
+      let idle = true;
+      try { idle = listen.state() === "idle"; } catch { /* reading aloud not set up yet */ }
+      if (bookRec.cfi && idle) rendition.display(bookRec.cfi).catch((e) => console.warn("refit failed", e));
+    }, 250);
+  }
+
   /* ---------- book pose: one page each side of the hinge ---------- */
   const SPINE_MARGIN = 28; // text margin either side of the hinge
   function applyHinge() {
@@ -231,7 +252,7 @@ export async function readerView(root: HTMLElement, bookId: string) {
     r.settings.gap = gap;
     if (r.manager) r.manager.settings.gap = gap;
     r.spread(spread, 600);
-    if (r.manager) try { r.resize(); } catch { /* not shown yet */ }
+    if (r.manager) try { r.resize(); refit(); } catch { /* not shown yet */ }
   }
   applyHinge();
   const stopHinge = watchHinge(() => requestAnimationFrame(applyHinge));
@@ -257,16 +278,20 @@ export async function readerView(root: HTMLElement, bookId: string) {
 
   slider.addEventListener("change", () => {
     const cfi = book.locations.cfiFromPercentage(Number(slider.value) / 1000);
-    if (cfi) rendition.display(cfi);
+    if (cfi) { reading(); rendition.display(cfi); }
   });
 
   /* ---------- position tracking ---------- */
   let saveTimer = 0;
   let lastChapterIndex = pos.chapterIndex;
 
+  let saveDue: (() => Promise<void>) | undefined;
+  /** Being swiped away: save now, not in a moment. */
+  function flushSave() { if (saveDue) { clearTimeout(saveTimer); void saveDue(); } }
   function savePosition(delay: number) {
     clearTimeout(saveTimer);
-    saveTimer = window.setTimeout(async () => {
+    saveTimer = window.setTimeout(saveDue = async () => {
+      saveDue = undefined;
       const cur = (await d.get("books", bookId))!;
       await d.put("books", { ...cur, cfi: bookRec.cfi, percent: bookRec.percent, chapterIndex: bookRec.chapterIndex, chapterFraction: bookRec.chapterFraction, lastOpened: Date.now() });
     }, delay);
@@ -301,7 +326,8 @@ export async function readerView(root: HTMLElement, bookId: string) {
     // the slider and % always show this page; the place kept in the book may be the voice's
     const shown = percentAt(loc.start.cfi) ?? bookRec.percent;
     if (shown !== undefined) slider.value = String(Math.round(shown * 1000));
-    if (!voiceOwnsPlace()) {
+    const moved = byReading();
+    if (moved && !voiceOwnsPlace()) {
       bookRec.cfi = loc.start.cfi;
       bookRec.chapterIndex = pos.chapterIndex;
       bookRec.chapterFraction = pos.fraction;
@@ -314,7 +340,7 @@ export async function readerView(root: HTMLElement, bookId: string) {
     );
     posLabel.dataset.cfi = loc.start.cfi; // tests use it to see the page changed
     posLabel.textContent = shown !== undefined ? `${Math.round(shown * 100)}%` : "";
-    if (!voiceOwnsPlace()) savePosition(600);
+    if (moved && !voiceOwnsPlace()) savePosition(300);
 
     // Moving into a new chapter: quietly summarize the ones finished (Flash-Lite, ~0.2¢ each).
     if (pos.chapterIndex > lastChapterIndex) {
@@ -333,8 +359,9 @@ export async function readerView(root: HTMLElement, bookId: string) {
   }
 
   /* ---------- page turning ---------- */
-  const next = () => { listen.userMoved(); return rendition.next(); };
-  const prev = () => { listen.userMoved(); return rendition.prev(); };
+  const next = () => { listen.userMoved(); reading(); return rendition.next(); };
+  const prev = () => { listen.userMoved(); reading(); return rendition.prev(); };
+  rendition.on("linkClicked", reading);
 
   /* ---------- read aloud ---------- */
   const listen = setupListen();
@@ -469,6 +496,7 @@ export async function readerView(root: HTMLElement, bookId: string) {
 
     const move = async (to: string) => {
       ourMove = true;
+      reading();
       try { await rendition.display(to); } finally { ourMove = false; }
     };
 
@@ -517,6 +545,7 @@ export async function readerView(root: HTMLElement, bookId: string) {
       // just past the end of this page: turn it; anywhere else: go there
       if (!start && lastLoc.end.index === c.section && cmp.compare(cfi, lastLoc.end.cfi) > 0) {
         ourMove = true;
+        reading();
         try { await rendition.next(); } finally { ourMove = false; }
       } else await move(cfi);
     }
@@ -927,12 +956,12 @@ export async function readerView(root: HTMLElement, bookId: string) {
             ? tocEntries.map((t) =>
               h("button", {
                 class: `toc-item${t.label === pos.title ? " current" : ""}`,
-                onclick: () => { closePopover(); rendition.display(book.spine.get(t.spine).href + (t.frag ? `#${t.frag}` : "")); },
+                onclick: () => { closePopover(); reading(); rendition.display(book.spine.get(t.spine).href + (t.frag ? `#${t.frag}` : "")); },
               }, t.label))
             : chapters.map((c) =>
               h("button", {
                 class: `toc-item${c.index === chapterFor(pos.chapterIndex)?.index ? " current" : ""}`,
-                onclick: () => { closePopover(); rendition.display(book.spine.get(c.index).href); },
+                onclick: () => { closePopover(); reading(); rendition.display(book.spine.get(c.index).href); },
               }, c.title)),
         ),
       );
@@ -948,6 +977,7 @@ export async function readerView(root: HTMLElement, bookId: string) {
       return;
     }
     const { cfi, href } = knownCfi ? { cfi: knownCfi, href: "" } : await locate(book, hit.chapterIndex, hit.n, term);
+    reading();
     await rendition.display(cfi ?? href);
     if (cfi && !knownCfi) flash(rendition, cfi);
   }
@@ -972,7 +1002,7 @@ export async function readerView(root: HTMLElement, bookId: string) {
   if (pending) jumpTo({ bookId, chapterIndex: pending.chapterIndex, n: pending.n }, pending.term).catch(console.warn);
 
   /* ---------- keep the page fitted ---------- */
-  const ro = new ResizeObserver(() => (rendition as unknown as { resize(): void }).resize());
+  const ro = new ResizeObserver(() => { (rendition as unknown as { resize(): void }).resize(); refit(); });
   ro.observe(stage);
 
   /* ---------- coming back to the app ---------- */
@@ -980,6 +1010,7 @@ export async function readerView(root: HTMLElement, bookId: string) {
   // then showed a blank page. Check on return and draw the page again where the reader was.
   let hiddenAt = 0;
   async function redraw() {
+    movedAt = 0;
     const cfi = bookRec.cfi;
     try { (rendition as unknown as { clear?(): void }).clear?.(); } catch { /* nothing shown */ }
     await rendition.display(cfi || undefined).catch((e) => console.warn("redraw failed", e));
@@ -990,7 +1021,7 @@ export async function readerView(root: HTMLElement, bookId: string) {
     return !frame || !body || !(body.textContent ?? "").trim() || frame.clientWidth === 0;
   }
   const onVisibility = () => {
-    if (document.visibilityState === "hidden") { hiddenAt = Date.now(); return; }
+    if (document.visibilityState === "hidden") { hiddenAt = Date.now(); flushSave(); return; }
     // reading aloud: go straight to where the voice is (drawing the page again first if it's blank)
     if (listen.state() !== "idle") {
       void (pageIsBlank() ? redraw() : Promise.resolve()).then(() => listen.wake());
@@ -1010,7 +1041,8 @@ export async function readerView(root: HTMLElement, bookId: string) {
     window.removeEventListener("keydown", onKey);
     stopHinge();
     ro.disconnect();
-    clearTimeout(saveTimer);
+    clearTimeout(refitTimer);
+    flushSave();
     book.destroy();
   };
 }
