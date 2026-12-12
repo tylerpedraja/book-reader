@@ -257,6 +257,49 @@ test("press and hold selects words with our bar, not the browser's", async ({ pa
   await expect(page.locator(".find-summary")).toContainText(/match/);
 });
 
+test("hold one word: its dictionary meaning shows at once, above the buttons", async ({ page }, info) => {
+  test.skip(info.project.name !== "iphone", "touch screens");
+  await addSample(page);
+  await openBook(page);
+  const iframe = page.locator(".viewer iframe").first();
+  const at = (word: string) => iframe.evaluate((f: HTMLIFrameElement, word) => {
+    const doc = f.contentDocument!;
+    const p = Array.from(doc.querySelectorAll("p")).find((x) => x.textContent!.startsWith("Maren Holt"))!;
+    const t = p.firstChild as Text, i = t.data.indexOf(word) + 2;
+    const r = doc.createRange(); r.setStart(t, i); r.setEnd(t, i + 1); const b = r.getBoundingClientRect();
+    return { x: b.left + b.width / 2, y: b.top + b.height / 2 };
+  }, word);
+  const hold = async (word: string) => {
+    const pt = await at(word);
+    const fire = (type: string) => iframe.evaluate((f: HTMLIFrameElement, [type, x, y]) => {
+      const doc = f.contentDocument!;
+      (doc.elementFromPoint(x as number, y as number) ?? doc.body).dispatchEvent(new PointerEvent(type as string, { pointerType: "touch", pointerId: 7, clientX: x as number, clientY: y as number, bubbles: true, cancelable: true }));
+    }, [type, pt.x, pt.y] as const);
+    await fire("pointerdown");
+    await page.waitForTimeout(700);
+    await fire("pointerup");
+    return pt;
+  };
+  // "arrived" is found under its headword, "arrive"
+  const pt = await hold("arrived");
+  const def = page.locator(".sel-bar .sel-def");
+  await expect(def).toBeVisible();
+  await expect(def.locator(".sel-def-word")).toHaveText("arrive");
+  await expect(def).toContainText("verb");
+  await expect(def.locator(".sel-def-ipa")).toHaveText(/^\/.+\/$/);
+  // the buttons are there with it, and the whole thing stays off the word
+  await expect(page.locator(".sel-bar").getByRole("button", { name: "Ask about this" })).toBeVisible();
+  const bar = (await page.locator(".sel-bar").boundingBox())!, fb = (await iframe.boundingBox())!;
+  const y = fb.y + pt.y;
+  expect(bar.y + bar.height <= y - 8 || bar.y >= y + 8).toBe(true);
+  expect(bar.x >= 0 && bar.x + bar.width <= page.viewportSize()!.width).toBe(true);
+
+  // another word replaces it, found under its headword too
+  await hold("folded");
+  await expect(def.locator(".sel-def-word")).toHaveText("fold");
+  await expect(def).toContainText("verb");
+});
+
 test("hold at the page edge to select across pages; prompts follow the selection", async ({ page }, info) => {
   test.skip(info.project.name !== "iphone", "touch screens");
   await page.goto("/#/settings");

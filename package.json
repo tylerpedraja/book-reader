@@ -12,7 +12,12 @@
     "make:icons": "node scripts/make-icons.mjs",
     "make:sample": "node scripts/make-sample-epub.mjs && node scripts/make-openers-epub.mjs",
     "mock-api": "node scripts/mock-api.mjs",
-    "test": "playwright test"
+    "test": "playwright test",
+    "make:dict": "node scripts/make-dictionary.mjs",
+    "predev": "node scripts/make-dictionary.mjs",
+    "predev:mock": "node scripts/make-dictionary.mjs",
+    "prebuild": "node scripts/make-dictionary.mjs",
+    "pretest": "node scripts/make-dictionary.mjs"
   },
   "dependencies": {
     "dompurify": "^3.5.1",
@@ -23,7 +28,9 @@
   },
   "devDependencies": {
     "@playwright/test": "^1.65.2",
+    "cmu-pronouncing-dictionary": "^3.0.0",
     "typescript": "^5.9.3",
-    "vite": "^8.4.1"
+    "vite": "^8.4.1",
+    "wordnet-db": "^3.1.14"
   }
 }

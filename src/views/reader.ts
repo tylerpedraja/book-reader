@@ -16,6 +16,7 @@ import { currentHinge, watchHinge } from "../fold";
 import { h, icon, toast } from "../ui";
 import { lookFirstView, setUniform, styleBook } from "../book-look";
 import { haptic } from "../haptic";
+import { lookup, oneWord, prefetchDictionary, type Entry } from "../dictionary";
 
 
 
@@ -482,7 +483,22 @@ export async function readerView(root: HTMLElement, bookId: string) {
       h("button", { class: cls, onclick, ...(name ? { "aria-label": name } : {}) }, ...(Array.isArray(label) ? label : [label]));
     // a highlighted name of someone met so far: their entry
     const named = peopleAt(chapters, peopleRecs, pos).find(text);
+    // one word: its dictionary meaning, shown with the buttons as soon as it's found
+    const ask = ++selAsk;
+    let entry: Entry | null = null;
+    const defBlock = () => {
+      if (!entry) return "";
+      const byPos = new Map<string, string[]>();
+      for (const s of entry.senses) byPos.set(s.pos, [...(byPos.get(s.pos) ?? []), s.def]);
+      return h("div", { class: "sel-def", "data-word": entry.word },
+        h("div", { class: "sel-def-head" }, h("b", { class: "sel-def-word" }, entry.word), entry.ipa ? h("span", { class: "sel-def-ipa" }, entry.ipa) : ""),
+        ...[...byPos].map(([pos, defs]) => h("div", { class: "sel-def-pos" },
+          h("i", {}, pos),
+          defs.length === 1 ? h("p", {}, defs[0]) : h("ol", {}, ...defs.map((d) => h("li", {}, d))))),
+      );
+    };
     const main = () => selBar.replaceChildren(
+      defBlock(),
       btn([icon("ai", 20)], () => { clear(); chat.open(text); }, "sel-btn strong sel-ai", "Ask about this"),
       named.length ? btn([icon("voices", 16), named.length === 1 ? "Who’s this" : "Who’s this ›"], () => { clear(); showPeople(named.map((p) => p.name)); }, "sel-btn", "Character") : "",
       btn([icon("search", 16), "Find ›"], findMenu),
@@ -494,10 +510,20 @@ export async function readerView(root: HTMLElement, bookId: string) {
       btn("This book", () => { clear(); search.open(text, "book"); }),
       btn("All books", () => { clear(); search.open(text, "all"); }),
     );
+    selBar.classList.remove("with-def");
     main();
     selBar.hidden = false;
     placeSelBar(rect, frame ?? null);
+    if (oneWord(text)) void lookup(text).then((e) => {
+      if (!e || ask !== selAsk || selBar.hidden) return;
+      entry = e;
+      selBar.classList.add("with-def");
+      main();
+      placeSelBar(rect, frame ?? null);
+    });
   }
+  let selAsk = 0;
+  setTimeout(() => void prefetchDictionary(), 8000);
 
   // Touch screens: our own press-and-hold selection (no iPhone Copy/Look Up menu).
   onEveryPage((contents) =>
