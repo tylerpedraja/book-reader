@@ -1411,3 +1411,32 @@ test("characters: read part by part (nothing later in a request), shown only up 
   await expect(sheet.getByRole("heading", { name: "Maren Holt" })).toBeVisible();
   expect(errors).toEqual([]);
 });
+
+test("pick the model per question, priced for it; Settings sets the usual one", async ({ page }, info) => {
+  test.skip(info.project.name !== "iphone", "one screen size is enough");
+  await page.goto("/#/settings");
+  await page.locator("#key").fill("AIza-test-key-000000000000000000");
+  await page.locator("select.model-select").selectOption("flash");
+  await expect(page.locator("select.model-select")).toContainText("Gemini 4 Neon");
+  await expect(page.locator("select.model-select")).not.toContainText("Carbon");
+  await page.getByRole("button", { name: "Save", exact: true }).first().click();
+  const asked: { model: string; generation_config: { thinking_level?: string } }[] = [];
+  await page.route("**/v1beta/interactions", async (route) => {
+    asked.push(route.request().postDataJSON());
+    await route.fulfill({ contentType: "application/json", body: JSON.stringify({ status: "completed", output_text: "A keeper." }) });
+  });
+  await addSample(page);
+  await openBook(page);
+  await page.getByRole("button", { name: "Ask about the book" }).first().click();
+  const pick = page.locator("#chat-model");
+  await expect(pick).toHaveValue("flash");
+  await expect(page.locator(".chat-price")).toHaveText(/~\S+¢/);
+  await pick.selectOption("neon");
+  await expect(pick.locator("option[value=neon]")).toHaveText(/Gemini 4 Neon · ~\S+/);
+  await page.locator("#chat-q").fill("Who keeps the light?");
+  await page.locator("#chat-q").press("Enter");
+  await expect(page.locator(".msg.assistant").last()).toContainText("A keeper");
+  expect(asked.at(-1)!.model).toBe("gemini-4-neon");
+  expect(asked.at(-1)!.generation_config.thinking_level).toBe("medium");
+  await expect(pick).toHaveValue("flash"); // back to the usual one
+});

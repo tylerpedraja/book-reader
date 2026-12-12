@@ -10,6 +10,8 @@ function prices(): Record<string, Price> {
     // Gemini 3.8 Flash: introductory price until the end of 2026, then double
     "gemini-3.8-flash": after2026() ? { input: 1.5, output: 7.5, cacheRead: 0.15 } : { input: 0.75, output: 3.75, cacheRead: 0.075 },
     "gemini-3.5-flash-lite": { input: 0.3, output: 2.5, cacheRead: 0.03 },
+    "gemini-4-hydrogen": { input: 1.5, output: 7.5, cacheRead: 0.075 },
+    "gemini-4-neon": { input: 3, output: 15, cacheRead: 0.15 },
     "claude-haiku-5-5": { input: 0.1, output: 0.5, longInput: 0.5, longOutput: 2.5, longFrom: 100_000 },
     "claude-sonnet-5-5": { input: 2, output: 10, cacheRead: 0.1 },
   };
@@ -19,10 +21,26 @@ const UNKNOWN: Price = { input: 1.5, output: 7.5 }; // cautious guess for a mode
 export const MODELS = {
   lite: "gemini-3.5-flash-lite",
   flash: "gemini-3.8-flash",
+  hydrogen: "gemini-4-hydrogen",
+  neon: "gemini-4-neon",
 } as const;
+export type AnswerModel = keyof typeof MODELS;
+
+/** The models a question can go to, cheapest first. Gemini 4 Neon is already more than any question
+ *  about a book needs; Carbon (above it) isn't offered. Output counts the thinking too. */
+export const ANSWER_MODELS: { key: AnswerModel; label: string; thinking?: "low" | "medium"; output: number; maxTokens: number }[] = [
+  { key: "lite", label: "Flash-Lite", output: 500, maxTokens: 3000 },
+  { key: "flash", label: "Flash", thinking: "low", output: 900, maxTokens: 6000 },
+  { key: "hydrogen", label: "Gemini 4 Hydrogen", thinking: "medium", output: 1500, maxTokens: 8000 },
+  { key: "neon", label: "Gemini 4 Neon", thinking: "medium", output: 2000, maxTokens: 8000 },
+];
+export const answerModel = (k: string) => ANSWER_MODELS.find((m) => m.key === k) ?? ANSWER_MODELS[0];
+export const isAnswerModel = (k: unknown): k is AnswerModel => ANSWER_MODELS.some((m) => m.key === k);
 
 export function modelLabel(model: string) {
   if (model.includes("flash-lite")) return "Flash-Lite";
+  if (model.includes("hydrogen")) return "Gemini 4 Hydrogen";
+  if (model.includes("neon")) return "Gemini 4 Neon";
   if (model.includes("flash")) return "Flash";
   if (model.includes("haiku")) return "Haiku";
   if (model.includes("sonnet")) return "Sonnet";

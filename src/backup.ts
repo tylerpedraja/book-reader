@@ -83,7 +83,7 @@ export async function restoreBackup(file: File) {
     // keys never come from a backup: keep this phone's
     const { apiKey: _a, ttsKey: _t, geminiKey: _g, desktopToken: _d, ...rest } = data.settings;
     const cur = await getSettings();
-    await saveSettings({ ...rest, defaultModel: rest.defaultModel === "flash" || rest.defaultModel === "sonnet" ? "flash" : "lite", geminiKey: cur.geminiKey, desktopToken: cur.desktopToken });
+    await saveSettings({ ...rest, defaultModel: ["lite", "flash", "hydrogen", "neon"].includes(rest.defaultModel) ? rest.defaultModel : rest.defaultModel === "sonnet" ? "flash" : "lite", geminiKey: cur.geminiKey, desktopToken: cur.desktopToken });
   }
   return (data.books ?? []).length as number;
 }

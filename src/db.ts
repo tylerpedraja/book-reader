@@ -168,7 +168,7 @@ export async function deleteBook(id: string) {
 
 export interface Settings {
   geminiKey: string;     // Google Gemini API key: answers, summaries and reading aloud
-  defaultModel: "lite" | "flash";
+  defaultModel: "lite" | "flash" | "hydrogen" | "neon";
   spoilerSafe: boolean;
   theme: "paper" | "white" | "dark";
   fontSize: number;      // percent
@@ -210,7 +210,7 @@ export async function getSettings(): Promise<Settings> {
     cached = { ...DEFAULT_SETTINGS, ...rest } as Settings;
     // Older versions used Claude (Anthropic key) plus a separate read-aloud key; now one Gemini key does both.
     if (!cached.geminiKey && ttsKey?.startsWith("AIza")) cached.geminiKey = ttsKey;
-    if (cached.defaultModel !== "lite" && cached.defaultModel !== "flash") cached.defaultModel = (rest.defaultModel as string) === "sonnet" ? "flash" : "lite";
+    if (!["lite", "flash", "hydrogen", "neon"].includes(cached.defaultModel)) cached.defaultModel = (rest.defaultModel as string) === "sonnet" ? "flash" : "lite";
     // forget the Anthropic key: it's no longer used
     if (apiKey !== undefined || ttsKey !== undefined) await (await db()).put("kv", cached, "settings");
   }

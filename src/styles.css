@@ -280,7 +280,7 @@ a { color: var(--accent); }
 .send-btn { width: 44px; height: 44px; border-radius: 22px; border: none; background: var(--accent); color: var(--accent-ink); display: flex; align-items: center; justify-content: center; flex-shrink: 0; }
 .send-btn:disabled { opacity: 0.5; }
 .harder { display: flex; align-items: center; gap: 8px; font-size: 14px; min-height: 40px; }
-.harder input { width: 20px; height: 20px; accent-color: var(--accent); margin: 0; }
+.harder select { font: inherit; font-size: 14px; padding: 6px 8px; border-radius: 10px; border: 1px solid var(--line); background: var(--surface); color: var(--text); max-width: 70%; }
 .quote-chip { display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--muted); background: var(--bg); border-radius: 10px; padding: 4px 4px 4px 10px; font-style: italic; }
 .quote-chip[hidden] { display: none; }
 .quote-chip span { flex: 1; }
@@ -445,7 +445,7 @@ a { color: var(--accent); }
   font-variant-numeric: tabular-nums; line-height: 14px; background: var(--accent); color: #fff; pointer-events: none; }
 .listen-badge.paused { background: var(--line2); color: var(--muted); }
 .voice-pick { display: flex; align-items: center; gap: 6px; }
-.voice-pick select { font: inherit; font-size: 15px; padding: 6px 8px; border-radius: 10px; border: 1px solid var(--line); background: var(--surface); color: var(--text); max-width: 200px; }
+.voice-pick select, .model-select { font: inherit; font-size: 15px; padding: 6px 8px; border-radius: 10px; border: 1px solid var(--line); background: var(--surface); color: var(--text); max-width: 200px; }
 
 /* Settings: Save, top and bottom; only lit when something changed */
 .btn.small { min-height: 36px; padding: 0 14px; font-size: 15px; }

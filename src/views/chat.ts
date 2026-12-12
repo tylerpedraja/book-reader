@@ -2,7 +2,7 @@ import { marked } from "marked";
 import DOMPurify from "dompurify";
 import { db, getSettings, saveSettings, type BookRec, type ChapterRec, type ChatRec } from "../db";
 import { ask, ensureSummaries, friendlyError, NoKeyError, prepare, currentChapter, type Position } from "../ai";
-import { formatUsd, modelLabel, totals } from "../cost";
+import { ANSWER_MODELS, formatUsd, isAnswerModel, modelLabel, totals, type AnswerModel } from "../cost";
 import { h, icon, toast } from "../ui";
 import { installTouchSelect } from "../touch-select";
 import { haptic } from "../haptic";
@@ -67,7 +67,31 @@ export async function createChat(opts: {
   const status = h("div", { class: "chat-status muted small" });
   const quoteBox = h("div", { class: "quote-chip", hidden: true });
   const input = h("textarea", { id: "chat-q", rows: 1, placeholder: "Ask anything…", enterkeyhint: "send" }) as HTMLTextAreaElement;
-  const harder = h("input", { type: "checkbox", id: "chat-harder" }) as HTMLInputElement;
+  // Which model answers: the one from Settings unless picked here; each shows its price for this question.
+  const modelPick = h("select", { id: "chat-model", "aria-label": "Model" },
+    ...ANSWER_MODELS.map((m) => h("option", { value: m.key }, m.label))) as HTMLSelectElement;
+  const priceEl = h("span", { class: "muted small chat-price" });
+  const picked = () => modelPick.value as AnswerModel;
+  async function useDefaultModel() {
+    const d = (await getSettings()).defaultModel;
+    modelPick.value = isAnswerModel(d) ? d : "lite";
+  }
+  let priceTimer = 0;
+  /** Price every model for the question as it stands (the same context it would be sent with). */
+  function refreshPrices(delay = 250) {
+    clearTimeout(priceTimer);
+    priceTimer = window.setTimeout(async () => {
+      try {
+        const p = await prepare({ book, chapters, pos: opts.getPos(), question: input.value.trim() || "…", quote, quoteFromAnswer, model: picked(), history });
+        for (const o of Array.from(modelPick.options)) {
+          const m = ANSWER_MODELS.find((a) => a.key === o.value)!;
+          o.textContent = `${m.label} · ~${formatUsd(p.estimates[m.key])}`;
+        }
+        priceEl.textContent = `~${formatUsd(p.estimates[picked()])}`;
+      } catch (e) { console.warn("price estimate failed", e); }
+    }, delay);
+  }
+  modelPick.addEventListener("change", () => refreshPrices(0));
   const sendBtn = h("button", { type: "submit", class: "send-btn", "aria-label": "Send" }, icon("send", 18));
   const spoilerChip = h("button", { type: "button", class: "spoiler-chip" });
 
@@ -96,6 +120,7 @@ export async function createChat(opts: {
       );
     }
     paintQuick();
+    refreshPrices();
   }
 
   function bubble(rec: ChatRec) {
@@ -153,7 +178,7 @@ export async function createChat(opts: {
         });
         status.textContent = "";
       }
-      const p = await prepare({ book, chapters, pos, question, quote: q, quoteFromAnswer: mode?.fromAnswer, page: mode?.page ? opts.getPageText?.() : undefined, thinkHarder: harder.checked, wholeChapter: mode?.wholeChapter, history });
+      const p = await prepare({ book, chapters, pos, question, quote: q, quoteFromAnswer: mode?.fromAnswer, page: mode?.page ? opts.getPageText?.() : undefined, model: picked(), wholeChapter: mode?.wholeChapter, history });
 
       const userRec = await addRec({ bookId: book.id, role: "user", text: question, quote: q, ts: Date.now() });
       list.querySelector(".chat-empty")?.remove();
@@ -175,9 +200,10 @@ export async function createChat(opts: {
         });
         cancelAnimationFrame(raf);
         const text = r.refused ? "The AI declined to answer this one." : r.text || "(No answer came back.)";
-        const rec = await addRec({ bookId: book.id, role: "assistant", text, ts: Date.now(), costUsd: r.usd, model: r.model, thoughtHarder: harder.checked, sources: citedSources(text, p.sources) });
+        const rec = await addRec({ bookId: book.id, role: "assistant", text, ts: Date.now(), costUsd: r.usd, model: r.model, sources: citedSources(text, p.sources) });
         liveWrap.replaceWith(bubble(rec));
-        harder.checked = false;
+        await useDefaultModel(); // the next question goes back to the usual model
+        refreshPrices();
       } catch (e) {
         cancelAnimationFrame(raf);
         console.error(e);
@@ -198,7 +224,7 @@ export async function createChat(opts: {
     input.style.height = "auto";
     input.style.height = Math.min(input.scrollHeight, 140) + "px";
   }
-  input.addEventListener("input", autoGrow);
+  input.addEventListener("input", () => { autoGrow(); refreshPrices(); });
   input.addEventListener("keydown", (e) => {
     if (e.key === "Enter" && !e.shiftKey) {
       e.preventDefault();
@@ -219,7 +245,7 @@ export async function createChat(opts: {
       input,
       sendBtn,
     ),
-    h("label", { class: "harder", for: "chat-harder" }, harder, "Think harder", h("span", { class: "muted" }, " (Flash, ~1¢)")),
+    h("div", { class: "harder" }, modelPick, priceEl),
   );
 
   const SIMPLE_PASSAGE = "Explain this passage simply, like I'm 12. Define any hard words.";
@@ -377,6 +403,7 @@ export async function createChat(opts: {
       el.setAttribute("aria-hidden", "false");
       opts.onOpenChange(true);
       refreshSpoilerChip();
+      void useDefaultModel().then(() => refreshPrices(0));
       paintQuick(); // chapter number may have changed while reading
       list.scrollTop = list.scrollHeight;
       if (q && !window.matchMedia("(pointer: coarse)").matches) input.focus();
@@ -398,5 +425,6 @@ export async function createChat(opts: {
 
   renderAll();
   refreshSpoilerChip();
+  void useDefaultModel();
   return api;
 }

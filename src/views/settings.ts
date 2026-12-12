@@ -3,7 +3,7 @@ import { makeBackup, restoreBackup, shareOrDownload } from "../backup";
 import { h, icon, timeAgo, toast } from "../ui";
 import { BUILD, clearLog, copyLog } from "../log";
 import { audioType, clearSavedAudio, GEMINI_MODELS, geminiHourly, geminiVoice, savedAudioSize, STEADY, synthesizeGemini, VOICES } from "../tts";
-import { formatUsd, spendSince, startOfMonth } from "../cost";
+import { ANSWER_MODELS, estimate, formatUsd, MODELS, spendSince, startOfMonth } from "../cost";
 
 export async function settingsView(root: HTMLElement) {
   const s = await getSettings();
@@ -182,7 +182,13 @@ export async function settingsView(root: HTMLElement) {
           ),
           h("div", { class: "row" },
             h("span", {}, "Answers from"),
-            segmented("Default model", [["lite", "Flash-Lite ~0.4¢"], ["flash", "Flash ~1¢"]], s.defaultModel, (v) => save({ defaultModel: v })),
+            (() => {
+              // Rough price of a typical question; the question box shows the price of each one.
+              const sel = h("select", { class: "model-select", "aria-label": "Default model", onchange: () => save({ defaultModel: sel.value as Settings["defaultModel"] }) },
+                ...ANSWER_MODELS.map((m) => h("option", { value: m.key }, `${m.label} ~${formatUsd(estimate(MODELS[m.key], 36_000, m.output))}`))) as HTMLSelectElement;
+              sel.value = s.defaultModel;
+              return sel;
+            })(),
           ),
         ),
       ),

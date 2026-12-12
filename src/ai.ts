@@ -1,5 +1,5 @@
 import { db, getSettings, type BookRec, type ChapterRec, type ChatRec } from "./db";
-import { costOf, estimate, MODELS, recordSpend } from "./cost";
+import { ANSWER_MODELS, answerModel, costOf, estimate, MODELS, recordSpend, type AnswerModel } from "./cost";
 import { bm25, chunk } from "./retrieval";
 import { generate, type Turn, type Usage } from "./gemini";
 import { DIRECTOR, directionRequest, parseDirections, type Character, type ToneMark } from "./direction";
@@ -188,14 +188,16 @@ export interface AskOpts {
   page?: string;
   /** The quote is from one of the assistant's own answers, not the book. */
   quoteFromAnswer?: boolean;
-  thinkHarder: boolean;
+  /** Which model answers (Settings has the usual one). */
+  model: AnswerModel;
   wholeChapter?: boolean;
   history: ChatRec[];
 }
 
 export async function prepare(o: AskOpts) {
   const s = await getSettings();
-  const model = o.thinkHarder || s.defaultModel === "flash" ? MODELS.flash : MODELS.lite;
+  const m = answerModel(o.model);
+  const model = MODELS[m.key];
   const summaries = await loadSummaries(o.book.id);
   const { context, sources } = buildContext({
     book: o.book,
@@ -222,9 +224,9 @@ export async function prepare(o: AskOpts) {
   const turns: Turn[] = [...prior, { role: "user", text: latest }];
   const system = systemPrompt(o.book, s.spoilerSafe);
   const chars = system.length + turns.reduce((a, t) => a + t.text.length, 0);
-  // "Think harder" lets Flash reason more before answering
-  const thinking: "low" | "medium" = o.thinkHarder ? "medium" : "low";
-  return { model, system, turns, sources, thinking, estimate: estimate(model, chars, model === MODELS.flash ? 900 : 500) };
+  /** What each model would cost for this question. */
+  const estimates = Object.fromEntries(ANSWER_MODELS.map((a) => [a.key, estimate(MODELS[a.key], chars, a.output)])) as Record<AnswerModel, number>;
+  return { model, system, turns, sources, thinking: m.thinking, maxTokens: m.maxTokens, estimate: estimates[m.key], estimates };
 }
 
 export async function ask(book: BookRec, p: Awaited<ReturnType<typeof prepare>>, onText: (t: string) => void) {
@@ -232,8 +234,8 @@ export async function ask(book: BookRec, p: Awaited<ReturnType<typeof prepare>>,
     model: p.model,
     system: p.system,
     turns: p.turns,
-    maxTokens: p.model === MODELS.flash ? 6000 : 3000,
-    thinking: p.model === MODELS.flash ? p.thinking : undefined,
+    maxTokens: p.maxTokens,
+    thinking: p.thinking,
     onText,
   });
   await logSpend(book, "question", r);
