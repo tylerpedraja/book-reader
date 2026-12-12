@@ -276,14 +276,13 @@ test("hold at the page edge to select across pages; prompts follow the selection
     return { x: b.left + 2, y: b.top + b.height / 2 };
   });
 
-  // one word → "Tell me about"
+  // a word chosen: the same two prompts (this page, the chapter so far)
   await fire("pointerdown", start.x, start.y);
   await page.waitForTimeout(800);
   await fire("pointerup", start.x, start.y);
   await page.locator(".sel-bar").getByRole("button", { name: /Ask about this/ }).click();
-  await expect(page.locator(".quick")).toContainText("Tell me about Maren");
-  await expect(page.locator(".quick .pill-var").first()).toHaveText("Maren");
-  await expect(page.locator(".quick")).not.toContainText("Catch me up");
+  await expect(page.locator(".quick .pill")).toHaveCount(2);
+  await expect(page.locator(".quick")).toContainText("Summarize this page");
   await expect(page.locator(".quick")).toContainText("Summarize The Keeper");
   await page.getByRole("button", { name: "Close chat" }).first().click();
 
@@ -301,7 +300,7 @@ test("hold at the page edge to select across pages; prompts follow the selection
   await fire("pointermove", edgeX - 120, midY);
   await fire("pointerup", edgeX - 120, midY);
   await page.locator(".sel-bar").getByRole("button", { name: /Ask about this/ }).click();
-  await expect(page.locator(".quick")).toContainText("Summarize this passage");
+  await expect(page.locator(".quick")).toContainText("Summarize this page");
   const quote = await page.locator(".quote-chip").textContent();
   expect(quote!.length).toBeGreaterThan(130);
 });
@@ -685,7 +684,7 @@ test("Google says slow down: wait and try again", async ({ page }) => {
   expect(r.msg).toMatch(/daily limit/);
 });
 
-test("quick prompts: summarize the page and explain it simply; quote part of an answer", async ({ page }, info) => {
+test("quick prompts: summarize the page or the chapter; quote part of an answer", async ({ page }, info) => {
   test.skip(info.project.name !== "iphone", "one screen size is enough");
   await page.goto("/#/settings");
   await page.locator("#key").fill("AIza-test-key-000000000000000000");
@@ -703,10 +702,12 @@ test("quick prompts: summarize the page and explain it simply; quote part of an 
   await expect(page.locator(".msg.assistant").last()).toContainText("a keeper and a lighthouse");
   expect(asked[0]).toContain("<current_page>");
   expect(asked[0]).toContain(onScreen.replace(/\s+/g, " ").trim().slice(0, 20));
-  await page.locator(".quick").getByRole("button", { name: "Explain it simply" }).click();
+  // only the two summaries: nothing to explain simply
+  await expect(page.locator(".quick .pill")).toHaveCount(2);
+  await expect(page.locator(".quick")).not.toContainText("Explain");
+  await page.locator(".quick").getByRole("button", { name: /^Summarize (?!this page)/ }).click();
   await expect(page.locator(".msg.assistant")).toHaveCount(2);
-  expect(asked[1]).toContain("like I'm 12");
-  expect(asked[1]).toContain("<current_page>");
+  expect(asked[1]).toContain("so far");
 
   // hold on a word of the answer: our own bar, not the iPhone's; quote it in a follow-up
   const answer = page.locator(".msg.assistant .msg-text").last();

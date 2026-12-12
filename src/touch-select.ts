@@ -6,7 +6,7 @@
  */
 
 const WORD = /[\p{L}\p{N}'’\-]/u;
-const HOLD_MS = 650; // long enough that a slow swipe is never mistaken for a hold
+const HOLD_MS = 490; // long enough that a slow swipe is never mistaken for a hold (was 650: felt slow)
 const SLOP = 10; // px a finger may wander before the hold becomes a swipe
 
 

@@ -97,8 +97,7 @@ export async function createChat(opts: {
 
   async function refreshSpoilerChip() {
     const s = await getSettings();
-    const cur = currentChapter(chapters, opts.getPos());
-    spoilerChip.replaceChildren(icon("shield", 14), s.spoilerSafe ? `Spoiler-safe · knows up to ${shortTitle(opts.getPos().title ?? cur?.title)}` : "Spoilers allowed · knows the whole book");
+    spoilerChip.replaceChildren(icon("shield", 14), s.spoilerSafe ? "Spoiler-safe" : "Spoilers allowed");
     spoilerChip.classList.toggle("off", !s.spoilerSafe);
   }
   spoilerChip.addEventListener("click", async () => {
@@ -248,28 +247,14 @@ export async function createChat(opts: {
     h("div", { class: "harder" }, modelPick, priceEl),
   );
 
-  const SIMPLE_PASSAGE = "Explain this passage simply, like I'm 12. Define any hard words.";
-  const SIMPLE_PAGE = "Explain what this page is about simply, like I'm 12. Define any hard words.";
   const curTitle = () => shortTitle(opts.getPos().title ?? currentChapter(chapters, opts.getPos())?.title);
-  // Quick prompts follow what's selected: one word, a passage, or nothing.
+  // Quick prompts: this page, and the chapter so far
   const quick = h("div", { class: "quick" });
   function paintQuick() {
     const pill = (label: string | (string | Node)[], onclick: () => void) =>
       h("button", { type: "button", class: "pill", onclick }, ...(Array.isArray(label) ? label : [label]));
-    const words = quote?.split(/\s+/).filter(Boolean) ?? [];
-    const first = words.length === 1 ? words[0].replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, "") : "";
     quick.replaceChildren(
-      ...(first
-        ? [pill(["Tell me about ", h("b", { class: "pill-var" }, first)], () => send(`Tell me about “${first}”: what it means here and its role in the story so far.`, quote))]
-        : quote
-          ? [
-              pill("Summarize this passage", () => send("Summarize this passage in plain words.", quote)),
-              pill("Explain it simply", () => send(SIMPLE_PASSAGE, quote)),
-            ]
-          : [
-              pill("Summarize this page", () => send("Summarize this page in a few plain sentences.", undefined, { page: true })),
-              pill("Explain it simply", () => send(SIMPLE_PAGE, undefined, { page: true })),
-            ]),
+      pill("Summarize this page", () => send("Summarize this page in a few plain sentences.", undefined, { page: true })),
       pill(["Summarize ", h("b", { class: "pill-var" }, curTitle())], () => send(`Summarize “${curTitle()}” so far.`, undefined, { wholeChapter: true })),
     );
   }
