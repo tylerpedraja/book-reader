@@ -110,12 +110,7 @@ export async function libraryView(root: HTMLElement) {
 
   // free, legal places to find EPUBs and papers
   const LINKS: [string, string, string][] = [
-    ["Project Gutenberg", "https://www.gutenberg.org/", "70,000+ free public-domain books"],
-    ["Standard Ebooks", "https://standardebooks.org/", "Carefully made public-domain EPUBs"],
-    ["arXiv", "https://arxiv.org/", "Open research papers"],
-    ["Unpaywall", "https://unpaywall.org/", "Finds free, legal copies of papers"],
-    ["OpenAlex", "https://openalex.org/", "Open index of research papers"],
-    ["Directory of Open Access Books", "https://www.doabooks.org/", "Peer-reviewed open-access books"],
+    ["Anna's Archive", "https://annas-archive.pk/", "Collection of freely available books"],
   ];
   function linksMenu(anchor: HTMLElement) {
     closeMenu?.();
