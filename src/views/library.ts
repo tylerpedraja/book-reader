@@ -48,7 +48,7 @@ export async function libraryView(root: HTMLElement) {
     },
   }) as HTMLInputElement;
 
-  const addButton = h("button", { class: "pill add-pill", onclick: () => fileInput.click(), "aria-label": "Add EPUB from Files" }, icon("plus", 16), "Add book");
+  const addButton = h("button", { class: "pill add-pill", onclick: () => fileInput.click(), "aria-label": "Add EPUB from Files" }, icon("plus", 16), "Add", h("span", { class: "chip-long" }, " book"));
 
   // Filter the shelf by title or author as you type.
   const grid = h("div", { class: "grid" });
@@ -108,6 +108,35 @@ export async function libraryView(root: HTMLElement) {
     };
   }
 
+  // free, legal places to find EPUBs and papers
+  const LINKS: [string, string, string][] = [
+    ["Project Gutenberg", "https://www.gutenberg.org/", "70,000+ free public-domain books"],
+    ["Standard Ebooks", "https://standardebooks.org/", "Carefully made public-domain EPUBs"],
+    ["arXiv", "https://arxiv.org/", "Open research papers"],
+    ["Unpaywall", "https://unpaywall.org/", "Finds free, legal copies of papers"],
+    ["OpenAlex", "https://openalex.org/", "Open index of research papers"],
+    ["Directory of Open Access Books", "https://www.doabooks.org/", "Peer-reviewed open-access books"],
+  ];
+  function linksMenu(anchor: HTMLElement) {
+    closeMenu?.();
+    const menu = h("div", { class: "menu links-menu", role: "menu", "aria-label": "Links" },
+      ...LINKS.map(([name, href, about]) => h("a", { class: "menu-item link-item", role: "menuitem", href, target: "_blank", rel: "noopener", onclick: () => closeMenu?.() },
+        h("span", { class: "link-name" }, name), h("span", { class: "muted small" }, about))),
+    );
+    const r = anchor.getBoundingClientRect();
+    menu.style.top = `${r.bottom + 4}px`;
+    document.body.append(menu);
+    // under the button, kept on screen
+    menu.style.left = `${Math.max(8, Math.min(r.right - menu.offsetWidth, window.innerWidth - menu.offsetWidth - 8))}px`;
+    anchor.setAttribute("aria-expanded", "true");
+    const away = (e: Event) => { if (!menu.contains(e.target as Node) && e.target !== anchor && !anchor.contains(e.target as Node)) closeMenu?.(); };
+    setTimeout(() => document.addEventListener("pointerdown", away, true));
+    window.addEventListener("hashchange", () => closeMenu?.(), { once: true });
+    closeMenu = () => { menu.remove(); anchor.setAttribute("aria-expanded", "false"); document.removeEventListener("pointerdown", away, true); closeMenu = null; };
+  }
+  const linksBtn: HTMLElement = h("button", { class: "chip-link", "aria-haspopup": "menu", "aria-expanded": "false",
+    onclick: () => (linksBtn.getAttribute("aria-expanded") === "true" ? closeMenu?.() : linksMenu(linksBtn)) }, "Links");
+
   const tile = (b: BookRec) => {
     const more: HTMLElement = h("button", {
       class: "icon-btn small-btn",
@@ -134,6 +163,7 @@ export async function libraryView(root: HTMLElement) {
         h("h1", { class: "serif" }, "Library"),
         h("div", { class: "head-actions" },
           h("a", { class: "chip-link", href: "#/spending" }, icon("coin", 16), formatUsd(t.month), h("span", { class: "chip-long" }, " this month")),
+          linksBtn,
           addButton,
           h("a", { class: "icon-btn outlined", href: "#/settings", "aria-label": "Settings" }, icon("gear")),
         ),

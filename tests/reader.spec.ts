@@ -134,6 +134,23 @@ test("edge strips turn pages; Aa and Contents show when open", async ({ page }) 
   expect(errors).toEqual([]);
 });
 
+test("Links on the library opens free book and paper sites, and the header still fits", async ({ page }) => {
+  await page.goto("/");
+  const btn = page.getByRole("button", { name: "Links" });
+  await btn.click();
+  const menu = page.getByRole("menu", { name: "Links" });
+  await expect(menu.getByRole("menuitem")).toHaveCount(6);
+  await expect(menu.getByRole("menuitem", { name: /Project Gutenberg/ })).toHaveAttribute("href", "https://www.gutenberg.org/");
+  await expect(menu.getByRole("menuitem", { name: /arXiv/ })).toHaveAttribute("target", "_blank");
+  const m = (await menu.boundingBox())!, w = page.viewportSize()!.width;
+  expect(m.x >= 0 && m.x + m.width <= w).toBe(true);
+  // the header's buttons stay on screen
+  const gear = (await page.getByRole("link", { name: "Settings", exact: true }).boundingBox())!;
+  expect(gear.x + gear.width <= w).toBe(true);
+  await btn.click();
+  await expect(menu).toBeHidden();
+});
+
 test("library search filters by title and author", async ({ page }) => {
   await addSample(page);
   await page.getByLabel("Choose EPUB files").setInputFiles(path.resolve("samples", "hostile.epub"));
