@@ -545,31 +545,46 @@ test("tap the middle to fade the bars away; the page doesn't move; Ask stays", a
   await expect(label).toHaveAttribute("data-cfi", cfi!);
   expect(errors).toEqual([]);
 });
-test("back from a chapter's first page lands on its true last page, even when the font arrives late", async ({ page }) => {
+test("back from a chapter's first page lands on its last page in one move, though its font comes late and is wider", async ({ page }) => {
   test.skip(test.info().project.name !== "iphone", "single-page layout check");
+  // the book font arrives a second late, and is much wider than the stand-in: the chapter takes more pages with it
+  await page.route("https://fonts.googleapis.com/**", async (route) => {
+    await new Promise((ok) => setTimeout(ok, 1200));
+    await route.fulfill({ contentType: "text/css", body: `@font-face { font-family: Literata; src: local("Courier New"), local("Liberation Mono"), local("DejaVu Sans Mono"); size-adjust: 150%; }` });
+  });
   await addSample(page);
   await openBook(page);
   const label = page.locator(".pos-label");
-  // forward until the next chapter starts
-  const section = async () => Number((await label.getAttribute("data-cfi"))!.match(/^epubcfi\(\/6\/(\d+)/)![1]);
+  const section = async () => Number((await label.getAttribute("data-page"))!.split(".")[0]);
   const first = await section();
-  for (let i = 0; i < 40 && (await section()) === first; i++) { await page.keyboard.press("ArrowRight"); await page.waitForTimeout(150); }
-  expect(await section()).toBeGreaterThan(first);
-  await page.keyboard.press("ArrowLeft");
-  await expect.poll(section).toBe(first);
-  // the book's font arrives late and is wider: the chapter now takes several more pages
-  const frame = page.frameLocator(".viewer iframe").first();
-  await frame.locator("body").evaluate((b) => {
-    const d = b.ownerDocument;
-    const last = [...d.querySelectorAll("p")].filter((p) => (p.textContent ?? "").trim()).pop()!;
-    last.id = "the-end";
-    const st = d.createElement("style");
-    st.textContent = "html body p:not(#the-end) { padding-bottom: 60vh !important; }";
-    d.head.appendChild(st);
-    d.fonts.dispatchEvent(new Event("loadingdone"));
+  // one page at a time: each turn waits for the page before
+  for (let i = 0; i < 60 && (await section()) === first; i++) {
+    const was = await label.getAttribute("data-page");
+    await page.keyboard.press("ArrowRight");
+    await expect(label).not.toHaveAttribute("data-page", was!, { timeout: 5000 });
+  }
+  await page.waitForTimeout(1500);
+  const at = await section();
+  expect(at).toBeGreaterThan(first);
+  // on the new chapter's first page
+  expect((await label.getAttribute("data-page"))!.split(".")[1]).toBe("1");
+  // every page shown from here on
+  await label.evaluate((el) => {
+    const w = window as unknown as { shown: string[] };
+    w.shown = [];
+    new MutationObserver(() => w.shown.push(el.textContent ?? "")).observe(el, { childList: true, characterData: true, subtree: true });
   });
-  // still on the last page: the end of the chapter is what's showing
-  await expect(frame.locator("#the-end")).toBeInViewport({ timeout: 4000 });
+  await page.keyboard.press("ArrowLeft");
+  await expect.poll(section).toBe(at - 1);
+  await page.waitForTimeout(2500); // long after the font
+  const shown = await page.evaluate(() => (window as unknown as { shown: string[] }).shown.map((t) => t.split(" ")[1]));
+  // one move, straight to the chapter's last page
+  expect(new Set(shown).size).toBe(1);
+  const [here, total] = shown[0].split("/");
+  expect(here.split(".")[1]).toBe(total);
+  // and it is the end: the chapter's last words are what's showing, with the wide font in
+  const lastWords = page.frameLocator(".viewer iframe").first().locator("p").filter({ hasText: /\S/ }).last();
+  await expect(lastWords).toBeInViewport();
 });
 
 test("settings change only when Save is tapped", async ({ page }) => {

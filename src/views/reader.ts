@@ -14,7 +14,7 @@ import { sanitizeBookDoc } from "../sanitize";
 import { installTouchSelect } from "../touch-select";
 import { currentHinge, watchHinge } from "../fold";
 import { h, icon, toast } from "../ui";
-import { setUniform, styleBook } from "../book-look";
+import { lookFirstView, setUniform, styleBook } from "../book-look";
 import { haptic } from "../haptic";
 
 
@@ -192,6 +192,8 @@ export async function readerView(root: HTMLElement, bookId: string) {
     minSpreadWidth: 600, // two pages side by side when the phone is opened out
     // Needed for taps, swipes and selection on iPhone; the book's own scripts are stripped (sanitize.ts).
     allowScriptedContent: true,
+    // each page is laid out with its look and fonts already in place, so its page count is final
+    view: lookFirstView(() => rendition),
   } as never);
   styleBook(rendition, settings.theme, settings.fontSize, settings.uniformStyle);
 
@@ -202,8 +204,7 @@ export async function readerView(root: HTMLElement, bookId: string) {
   // out again and shows the page holding those same words; it never saves the new page's start,
   // which would creep backwards a little every time.
   let movedAt = 0;
-  let backInto = 0; // when a back turn crossed into the previous chapter (it should land on its last page)
-  const reading = () => { movedAt = Date.now(); backInto = 0; };
+  const reading = () => { movedAt = Date.now(); };
   const byReading = () => Date.now() - movedAt < 5000;
   let refitTimer = 0;
   /** After the layout changed: show the kept place again (once things stop moving). */
@@ -352,31 +353,7 @@ export async function readerView(root: HTMLElement, bookId: string) {
 
   /* ---------- page turning ---------- */
   const next = () => { reading(); return rendition.next(); };
-  const prev = () => {
-    reading();
-    const l = rendition.currentLocation() as unknown as { start?: { displayed?: { page: number } } };
-    if (l?.start?.displayed?.page === 1) backInto = Date.now();
-    return rendition.prev();
-  };
-  type Shown = { end?: { displayed?: { page: number; total: number } } };
-  /** Back into the previous chapter lands on its last page, even after its font arrives and adds pages. */
-  let settling = false;
-  async function settleAtEnd() {
-    if (settling) return;
-    settling = true;
-    try {
-      for (let i = 0; i < 12 && Date.now() - backInto < 4000; i++) {
-        const d = (rendition.currentLocation() as unknown as Shown)?.end?.displayed;
-        if (!d || d.page >= d.total) return;
-        movedAt = Date.now();
-        await rendition.next();
-      }
-    } finally { settling = false; }
-  }
-  rendition.on("relocated", () => {
-    if (!backInto) return;
-    for (const t of [300, 1000, 2000]) setTimeout(() => void settleAtEnd(), t);
-  });
+  const prev = () => { reading(); return rendition.prev(); };
   rendition.on("linkClicked", reading);
 
   // Full-page reading: a tap in the middle hides the title and progress bars;
@@ -423,7 +400,7 @@ export async function readerView(root: HTMLElement, bookId: string) {
     const c = contents as unknown as { document: Document; expand(): void };
     const fonts = c.document.fonts;
     if (!fonts) return;
-    const again = () => { try { c.expand(); void settleAtEnd(); } catch { /* page gone */ } };
+    const again = () => { try { c.expand(); } catch { /* page gone */ } };
     fonts.ready.then(again);
     fonts.addEventListener("loadingdone", again);
   });
