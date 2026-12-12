@@ -599,14 +599,15 @@ async function startJob(id: string) {
   const st = readJson<Stage | null>(stageFile(id), null);
   if (st && Date.now() - (st.at ?? 0) < JOB_SILENT_MS) return;
   if (b.jobAt && Date.now() - b.jobAt < 3 * 60e3) return; // just started; it hasn't spoken yet
-  updateBook(id, (x) => { x.jobAt = Date.now(); });
-  if (!PROJECT) { log(`(local) making ${b.title} here`); void runJob(id).catch((e) => log("job failed:", e)); return; }
-  const tok = (await (await fetch("http://metadata.google.internal/computeMetadata/v1/instance/service-account/default/token", { headers: { "Metadata-Flavor": "Google" } })).json()) as { access_token: string };
+  if (!PROJECT) {
+    updateBook(id, (x) => { x.jobAt = Date.now(); }); log(`(local) making ${b.title} here`); void runJob(id).catch((e) => log("job failed:", e)); return; }
+  const tok = (await (await fetch("http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/token", { headers: { "Metadata-Flavor": "Google" } })).json()) as { access_token: string };
   const r = await fetch(`https://run.googleapis.com/v2/projects/${PROJECT}/locations/${REGION}/jobs/${JOB}:run`, {
     method: "POST", headers: { authorization: `Bearer ${tok.access_token}`, "content-type": "application/json" },
     body: JSON.stringify({ overrides: { containerOverrides: [{ args: ["cloud/hub.ts", "job", id] }] } }),
   });
   if (!r.ok) { const t = await r.text(); log("couldn't start the job:", r.status, t.slice(0, 300)); throw new Error(`couldn't start making it (${r.status})`); }
+  updateBook(id, (x) => { x.jobAt = Date.now(); });
   log(`${b.title}: job started`);
 }
 
