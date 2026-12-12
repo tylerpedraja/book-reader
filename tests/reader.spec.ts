@@ -1291,6 +1291,7 @@ test("quick prompts: summarize the page and explain it simply; quote part of an 
 
   // hold on a word of the answer: our own bar, not the iPhone's; quote it in a follow-up
   const answer = page.locator(".msg.assistant .msg-text").last();
+  await expect(answer).toContainText("lighthouse");
   const at = await answer.evaluate((el) => {
     const w = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
     let t = w.nextNode() as Text;
