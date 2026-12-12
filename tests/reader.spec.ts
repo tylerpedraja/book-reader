@@ -281,7 +281,7 @@ test("hold at the page edge to select across pages; prompts follow the selection
   await page.waitForTimeout(800);
   await fire("pointerup", start.x, start.y);
   await page.locator(".sel-bar").getByRole("button", { name: /Ask about this/ }).click();
-  await expect(page.locator(".quick .pill")).toHaveCount(2);
+  await expect(page.locator(".quick .pill")).toHaveCount(3);
   await expect(page.locator(".quick")).toContainText("Summarize this page");
   await expect(page.locator(".quick")).toContainText("Summarize The Keeper");
   await page.getByRole("button", { name: "Close chat" }).first().click();
@@ -702,16 +702,21 @@ test("quick prompts: summarize the page or the chapter; quote part of an answer"
   await expect(page.locator(".msg.assistant").last()).toContainText("a keeper and a lighthouse");
   expect(asked[0]).toContain("<current_page>");
   expect(asked[0]).toContain(onScreen.replace(/\s+/g, " ").trim().slice(0, 20));
-  // only the two summaries: nothing to explain simply
-  await expect(page.locator(".quick .pill")).toHaveCount(2);
+  // three summaries: the page, the chapter so far, the whole chapter (its unread end too)
+  await expect(page.locator(".quick .pill")).toHaveCount(3);
   await expect(page.locator(".quick")).not.toContainText("Explain");
-  await page.locator(".quick").getByRole("button", { name: /^Summarize (?!this page)/ }).click();
+  await page.locator(".quick").getByRole("button", { name: /^Summarize .* so far$/ }).click();
   await expect(page.locator(".msg.assistant")).toHaveCount(2);
   expect(asked[1]).toContain("so far");
+  await page.locator(".quick").getByRole("button", { name: /^Summarize (?!this page)(?!.* so far$)/ }).click();
+  await expect(page.locator(".msg.assistant")).toHaveCount(3);
+  expect(asked[2]).toContain("to its end");
 
   // hold on a word of the answer: our own bar, not the iPhone's; quote it in a follow-up
   const answer = page.locator(".msg.assistant .msg-text").last();
   await expect(answer).toContainText("lighthouse");
+  await answer.scrollIntoViewIfNeeded();
+  await page.waitForTimeout(400); // the list has finished scrolling to it
   const at = await answer.evaluate((el) => {
     const w = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
     let t = w.nextNode() as Text;
@@ -732,9 +737,9 @@ test("quick prompts: summarize the page or the chapter; quote part of an answer"
   await expect(page.locator(".chat .quote-chip")).toContainText("lighthouse");
   await page.locator("#chat-q").fill("Why?");
   await page.locator("#chat-q").press("Enter");
-  await expect(page.locator(".msg.assistant")).toHaveCount(3);
-  expect(asked[2]).toContain("<quoted_from_your_earlier_answer>");
-  expect(asked[2]).toContain("lighthouse");
+  await expect(page.locator(".msg.assistant")).toHaveCount(4);
+  expect(asked[3]).toContain("<quoted_from_your_earlier_answer>");
+  expect(asked[3]).toContain("lighthouse");
 });
 
 test("characters: read part by part (nothing later in a request), shown only up to where you are, and from a highlighted name", async ({ page }, info) => {

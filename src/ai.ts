@@ -74,7 +74,8 @@ interface BuildOpts {
   pos: Position;
   spoilerSafe: boolean;
   query: string;
-  wholeChapter?: boolean; // "Summarize this chapter"
+  wholeChapter?: boolean; // "Summarize this chapter so far"
+  fullChapter?: boolean; // "Summarize this chapter": all of it, unread pages too (asked for by name)
 }
 
 function buildContext(o: BuildOpts) {
@@ -83,7 +84,9 @@ function buildContext(o: BuildOpts) {
   const after = o.spoilerSafe ? [] : o.chapters.filter((c) => c.index > cur.index);
   const curVisible = o.spoilerSafe ? cut(cur.text, o.pos.fraction) : cur.text;
 
-  const currentText = o.wholeChapter
+  const currentText = o.fullChapter
+    ? cur.text.slice(0, 240_000)
+    : o.wholeChapter
     ? curVisible.slice(0, 240_000)
     : o.spoilerSafe
       ? lastWords(curVisible, 2500)
@@ -92,7 +95,7 @@ function buildContext(o: BuildOpts) {
   const pool = [...before, ...after].flatMap((c) => chunk(c.text, c.index, label(c)));
   // Earlier parts of the current chapter that aren't already included
   const shownStart = curVisible.length - currentText.length;
-  if (!o.wholeChapter && shownStart > 500) pool.push(...chunk(curVisible.slice(0, shownStart), cur.index, label(cur)));
+  if (!o.wholeChapter && !o.fullChapter && shownStart > 500) pool.push(...chunk(curVisible.slice(0, shownStart), cur.index, label(cur)));
   const passages = o.query ? bm25(pool, o.query, 6) : [];
 
   // Every excerpt gets a number the answer can cite as [n]; the app turns those into source links.
@@ -190,6 +193,7 @@ export interface AskOpts {
   /** Which model answers (Settings has the usual one). */
   model: AnswerModel;
   wholeChapter?: boolean;
+  fullChapter?: boolean;
   history: ChatRec[];
 }
 
@@ -206,6 +210,7 @@ export async function prepare(o: AskOpts) {
     spoilerSafe: s.spoilerSafe,
     query: `${o.question} ${(o.quoteFromAnswer ? "" : o.quote) ?? o.page ?? ""}`,
     wholeChapter: o.wholeChapter,
+    fullChapter: o.fullChapter,
   });
   const prior: Turn[] = o.history
     .filter((h) => !h.error)

@@ -159,7 +159,7 @@ export async function createChat(opts: {
     return rec;
   }
 
-  async function send(question: string, q?: string, mode?: { wholeChapter?: boolean; needSummaries?: boolean; page?: boolean; fromAnswer?: boolean }) {
+  async function send(question: string, q?: string, mode?: { wholeChapter?: boolean; fullChapter?: boolean; needSummaries?: boolean; page?: boolean; fromAnswer?: boolean }) {
     if (busy || !question.trim()) return;
     const s = await getSettings();
     if (!s.geminiKey) {
@@ -177,7 +177,7 @@ export async function createChat(opts: {
         });
         status.textContent = "";
       }
-      const p = await prepare({ book, chapters, pos, question, quote: q, quoteFromAnswer: mode?.fromAnswer, page: mode?.page ? opts.getPageText?.() : undefined, model: picked(), wholeChapter: mode?.wholeChapter, history });
+      const p = await prepare({ book, chapters, pos, question, quote: q, quoteFromAnswer: mode?.fromAnswer, page: mode?.page ? opts.getPageText?.() : undefined, model: picked(), wholeChapter: mode?.wholeChapter, fullChapter: mode?.fullChapter, history });
 
       const userRec = await addRec({ bookId: book.id, role: "user", text: question, quote: q, ts: Date.now() });
       list.querySelector(".chat-empty")?.remove();
@@ -248,14 +248,15 @@ export async function createChat(opts: {
   );
 
   const curTitle = () => shortTitle(opts.getPos().title ?? currentChapter(chapters, opts.getPos())?.title);
-  // Quick prompts: this page, and the chapter so far
+  // Quick prompts: this page, the chapter so far, the whole chapter
   const quick = h("div", { class: "quick" });
   function paintQuick() {
     const pill = (label: string | (string | Node)[], onclick: () => void) =>
       h("button", { type: "button", class: "pill", onclick }, ...(Array.isArray(label) ? label : [label]));
     quick.replaceChildren(
       pill("Summarize this page", () => send("Summarize this page in a few plain sentences.", undefined, { page: true })),
-      pill(["Summarize ", h("b", { class: "pill-var" }, curTitle())], () => send(`Summarize “${curTitle()}” so far.`, undefined, { wholeChapter: true })),
+      pill(["Summarize ", h("b", { class: "pill-var" }, curTitle()), " so far"], () => send(`Summarize “${curTitle()}” so far.`, undefined, { wholeChapter: true })),
+      pill(["Summarize ", h("b", { class: "pill-var" }, curTitle())], () => send(`Summarize all of “${curTitle()}”, to its end.`, undefined, { fullChapter: true })),
     );
   }
   paintQuick();
