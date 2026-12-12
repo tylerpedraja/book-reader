@@ -66,13 +66,14 @@ export function styleBook(rendition: Rendition, theme: string, fontSize: number,
     "::selection": { background: "rgba(47, 93, 138, 0.28)" },
     // Pictures fit inside one page instead of spilling over the text
     "img, svg, video": { "max-width": "100% !important", "max-height": "92vh !important", "object-fit": "contain", "break-inside": "avoid" },
-    img: { height: "auto !important" },
+    // a picture keeps its proportions, but a height the book set stays (the space it saved for the picture)
+    img: { height: "auto" },
   });
   rendition.hooks.content.register((contents: { addStylesheet: (u: string) => void }) => contents.addStylesheet(FONT_CSS));
 }
 
 const within = <T>(p: Promise<T>, ms: number) => Promise.race([p, new Promise<void>((ok) => setTimeout(ok, ms))]);
-/** A page as it will look (theme, text size, the uniform look, its fonts loaded) before it's laid out into pages.
+/** A page as it will look (theme, text size, the uniform look, its fonts and pictures loaded) before it's laid out into pages.
  *  epub.js counts a chapter's pages once, as it's shown; a font arriving after that made the chapter longer, so
  *  going back into it landed a few pages short of its end. */
 async function lookFirst(rendition: Rendition, c: Contents) {
@@ -82,9 +83,12 @@ async function lookFirst(rendition: Rendition, c: Contents) {
   applyUniform(c, uniformNow);
   const doc = (c as unknown as { document: Document }).document;
   await within((c as unknown as { addStylesheet(u: string): Promise<unknown> }).addStylesheet(FONT_CSS), 3000);
-  if (!doc?.fonts) return;
+  if (!doc) return;
   void doc.body?.offsetHeight; // work out the styles, so the fonts the page uses start loading
-  await within(Promise.all([doc.fonts.load("1em Literata"), doc.fonts.load("600 1em Literata"), doc.fonts.ready]).catch(() => undefined), 3000);
+  // its fonts and pictures, which change how many pages it takes
+  const pictures = [...doc.images].map((i) => (i.complete ? undefined : i.decode().catch(() => undefined)));
+  const fonts = doc.fonts ? [doc.fonts.load("1em Literata"), doc.fonts.load("600 1em Literata"), doc.fonts.ready] : [];
+  await within(Promise.all([...fonts, ...pictures]).catch(() => undefined), 3000);
 }
 /** epub.js's page view, waiting for the page's look before its pages are counted (see lookFirst). */
 export function lookFirstView(rendition: () => Rendition) {

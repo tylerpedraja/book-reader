@@ -10,7 +10,7 @@
     "preview": "vite preview --host",
     "typecheck": "tsc --noEmit",
     "make:icons": "node scripts/make-icons.mjs",
-    "make:sample": "node scripts/make-sample-epub.mjs",
+    "make:sample": "node scripts/make-sample-epub.mjs && node scripts/make-openers-epub.mjs",
     "mock-api": "node scripts/mock-api.mjs",
     "test": "playwright test"
   },

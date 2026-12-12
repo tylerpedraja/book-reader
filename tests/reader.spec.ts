@@ -586,6 +586,36 @@ test("back from a chapter's first page lands on its last page in one move, thoug
   await expect(lastWords).toBeInViewport();
 });
 
+test("a picture opening a chapter never covers its text, however the book sizes it", async ({ page }) => {
+  test.skip(test.info().project.name !== "iphone", "one screen size is enough");
+  await page.goto("/");
+  await page.getByLabel("Choose EPUB files").setInputFiles(path.resolve("samples", "openers.epub"));
+  await page.getByRole("button", { name: /Open Openers/ }).click();
+  const frame = page.frameLocator(".viewer iframe").first();
+  await expect(frame.locator("body")).toContainText(/\w{4,}/, { timeout: 20_000 });
+  for (const name of ["plain", "sized", "boxed", "floated", "svgwrap", "percent"]) {
+    await page.getByRole("button", { name: "Contents" }).click();
+    await page.locator(".toc").getByText(name, { exact: true }).click();
+    await expect(frame.locator("h1")).toHaveText(name);
+    await page.waitForTimeout(500);
+    // lines of text the picture is drawn over
+    const covered = await frame.locator("body").evaluate((b) => {
+      const pic = (b.querySelector("img, svg") as Element).getBoundingClientRect();
+      const d = b.ownerDocument, w = d.createTreeWalker(b, NodeFilter.SHOW_TEXT);
+      let n = 0;
+      for (let t = w.nextNode(); t; t = w.nextNode()) {
+        if (!(t as Text).data.trim()) continue;
+        const r = d.createRange(); r.selectNodeContents(t);
+        for (const q of r.getClientRects()) {
+          if (Math.min(pic.right, q.right) - Math.max(pic.left, q.left) > 4 && Math.min(pic.bottom, q.bottom) - Math.max(pic.top, q.top) > 4) n++;
+        }
+      }
+      return n;
+    });
+    expect(covered, name).toBe(0);
+  }
+});
+
 test("settings change only when Save is tapped", async ({ page }) => {
   await page.goto("/#/settings");
   const saves = page.getByRole("button", { name: "Save", exact: true });
