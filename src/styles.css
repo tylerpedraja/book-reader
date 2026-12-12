@@ -226,9 +226,6 @@ a { color: var(--accent); }
 [hidden] { display: none !important; }
 .popover[hidden], .sel-bar[hidden], .chat-sel-bar[hidden] { display: none; }
 .pop-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
-.voice-row { flex-direction: column; align-items: stretch; gap: 8px; }
-.voice-row > .btn { align-self: flex-start; }
-.voice-row > .muted { min-width: 0; }
 .pop-note { margin-top: -4px; }
 .theme-dot { width: 52px; height: 44px; border-radius: 22px; font-family: var(--serif); border: 1px solid var(--line); }
 .theme-paper { background: #FBF8F3; color: #1F1B16; }
@@ -426,33 +423,13 @@ a { color: var(--accent); }
 .reader.immersive .bar.top, .reader.immersive .bar.bottom { opacity: 0; visibility: hidden; pointer-events: none; }
 @media (prefers-reduced-motion: reduce) { .bar.top, .bar.bottom { transition: none; } }
 
-/* read aloud: a slim player between the page and the progress bar */
-.listen-bar {
-  position: absolute; left: 50%; transform: translateX(-50%); bottom: calc(var(--bot-h) + 6px);
-  display: flex; align-items: center; justify-content: center; gap: 6px; padding: 2px 8px; border-radius: 22px; background: var(--surface);
-  border: 1px solid var(--line2); box-shadow: 0 2px 10px var(--shadow); z-index: 30;
-}
-.listen-bar[hidden], .listen-bar [hidden] { display: none; }
-/* while listening the page stops above the player (only changes when reading aloud starts or stops) */
-.reader.listening .viewer { bottom: calc(var(--bot-h) + 70px); }
-.listen-play { width: 48px; height: 48px; border-radius: 50%; background: var(--accent); color: var(--accent-ink); }
-.listen-play.loading { animation: listen-pulse 1s ease-in-out infinite; }
-@keyframes listen-pulse { 50% { opacity: 0.55; } }
-.listen-rate { font-size: 14px; font-weight: 600; min-width: 48px; font-variant-numeric: tabular-nums; }
-.listen-btn[aria-pressed="true"] { color: var(--accent); background: var(--accent-soft); }
-.listen-btn { position: relative; }
-.listen-badge { position: absolute; top: -4px; right: -10px; min-width: 22px; padding: 1px 4px; border-radius: 999px; font-size: 10px; font-weight: 700;
-  font-variant-numeric: tabular-nums; line-height: 14px; background: var(--accent); color: #fff; pointer-events: none; }
-.listen-badge.paused { background: var(--line2); color: var(--muted); }
-.voice-pick { display: flex; align-items: center; gap: 6px; }
-.voice-pick select, .model-select { font: inherit; font-size: 15px; padding: 6px 8px; border-radius: 10px; border: 1px solid var(--line); background: var(--surface); color: var(--text); max-width: 200px; }
+.model-select { font: inherit; font-size: 15px; padding: 6px 8px; border-radius: 10px; border: 1px solid var(--line); background: var(--surface); color: var(--text); max-width: 200px; }
 
 /* Settings: Save, top and bottom; only lit when something changed */
 .btn.small { min-height: 36px; padding: 0 14px; font-size: 15px; }
 .btn:disabled { opacity: 0.4; }
 .build { text-align: center; user-select: none; -webkit-user-select: none; }
 
-/* ---------- cast picker: each character's voice, for a desktop audiobook ---------- */
 .cast-sheet {
   position: fixed; inset: 0; z-index: 70; display: flex; flex-direction: column; background: var(--bg);
   padding-top: var(--safe-top); padding-bottom: var(--safe-bottom);
@@ -464,76 +441,12 @@ a { color: var(--accent); }
 /* the body scrolls; what is in it keeps its own height (a long cast list was squeezed and cut off) */
 .cast-body > * { flex-shrink: 0; }
 .cast-list { display: flex; flex-direction: column; border: 1px solid var(--line); border-radius: 14px; overflow: hidden; background: var(--surface); }
-.cast-row {
-  display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 56px; padding: 8px 14px;
-  border: none; border-bottom: 1px solid var(--line); background: none; text-align: left; width: 100%;
-}
-.cast-row:last-child { border-bottom: none; }
-.cast-play.playing { background: var(--accent-soft); color: var(--accent-soft-ink); }
-.cast-picked { font-size: 14px; font-weight: 600; color: var(--accent); padding: 0 8px; }
 
-/* the desktop's progress on a book's audiobook: the step it's on, then the book overall */
-.stage { display: flex; flex-direction: column; gap: 4px; margin: 2px 0 6px; }
-.stage-head { display: flex; justify-content: space-between; gap: 8px; font-size: 13px; color: var(--text, inherit); }
-.stage-pct { font-variant-numeric: tabular-nums; color: var(--muted); }
-.stage-track { position: relative; height: 6px; border-radius: 3px; background: var(--line2); }
-/* where enough is made ahead of you to start listening */
-.stage-mark { position: absolute; top: -4px; width: 3px; height: 14px; margin-left: -1.5px; border-radius: 2px; background: var(--text); }
-.stage-fill { height: 100%; background: var(--accent); border-radius: 3px; transition: width 0.4s ease; }
-.cast-wait { margin-top: 8px; }
 
-/* the audiobook's setup: characters → voices → making */
-.setup-steps { display: flex; gap: 6px; list-style: none; margin: 0; padding: 10px 16px 2px; font-size: 13px; color: var(--muted); }
-.setup-steps li { flex: 1; text-align: center; padding: 6px 4px; border-radius: 8px; background: var(--line2); }
-.setup-steps li.current { background: var(--accent-soft); color: var(--accent); font-weight: 600; }
-/* the cast as a playbill: a tile each (play, who, how they should sound); a tile opens its sheet of takes */
-.setup .cast-body { position: relative; }
-.playbill { display: grid; grid-template-columns: repeat(auto-fill, minmax(158px, 1fr)); gap: 10px; }
-.bill { position: relative; display: flex; flex-direction: column; gap: 6px; padding: 12px; border-radius: 16px; background: var(--surface);
-  border: 1px solid var(--line); text-align: left; cursor: pointer; }
-.bill.on { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent-soft); }
-.bill.dim { opacity: 0.6; }
-.bill > .play-dot { position: absolute; right: 10px; top: 10px; }
-.bill-name { font-family: var(--serif); font-size: 17px; font-weight: 600; padding-right: 40px; line-height: 1.2; }
-.bill-about { font-size: 13px; }
-.bill-desc { font-size: 12px; color: var(--muted); line-height: 1.4; }
-.chips { display: flex; flex-wrap: wrap; gap: 4px; }
-.chip-tag { font-size: 12px; padding: 2px 8px; border-radius: 999px; background: var(--accent-soft); color: var(--accent-soft-ink); }
-.play-dot { border: none; box-shadow: none; padding: 0; width: 34px; height: 34px; border-radius: 17px; display: grid; place-items: center; background: var(--accent-soft); color: var(--accent); flex-shrink: 0; }
-.play-dot.on, .play-dot.big { background: var(--accent); color: var(--accent-ink); }
-.play-dot.big { width: 48px; height: 48px; border-radius: 24px; }
-.play-dot:disabled { opacity: 0.4; }
+
 .spin { display: inline-block; width: 11px; height: 11px; margin-right: 6px; border-radius: 50%; border: 2px solid var(--line); border-top-color: var(--accent);
   vertical-align: -1px; animation: spin 0.9s linear infinite; }
 @keyframes spin { to { transform: rotate(360deg); } }
-.person-sheet-wrap { position: fixed; inset: 0; z-index: 80; }
-.person-sheet-wrap[hidden] { display: none; }
-.person-sheet-wrap .scrim { position: absolute; inset: 0; background: rgba(31, 27, 22, 0.32); }
-/* the character sheet: a top to drag it away by (and a close button), a middle that scrolls, Done always showing */
-.person-sheet { position: absolute; left: 0; right: 0; bottom: 0; max-height: calc(100% - var(--safe-top) - 24px); display: flex; flex-direction: column;
-  background: var(--surface); border-radius: 22px 22px 0 0; box-shadow: 0 -10px 30px var(--shadow); }
-.person-top { position: relative; flex-shrink: 0; height: 48px; touch-action: none; cursor: grab; }
-.person-sheet .grab { width: 44px; height: 5px; border-radius: 3px; background: var(--line); position: absolute; left: 50%; top: 10px; transform: translateX(-50%); }
-.person-close { position: absolute; right: 8px; top: 2px; }
-.person-scroll { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; -webkit-overflow-scrolling: touch;
-  display: flex; flex-direction: column; gap: 10px; padding: 0 18px 12px; }
-.person-scroll > * { flex-shrink: 0; }
-.person-foot { flex-shrink: 0; padding: 10px 18px calc(14px + var(--safe-bottom)); border-top: 1px solid var(--line2); }
-.person-head { display: flex; gap: 12px; align-items: center; }
-.person-name { font-family: var(--serif); font-size: 21px; font-weight: 600; }
-.person-desc { font-size: 15px; line-height: 1.5; }
-.takes { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-.takes-list { display: flex; gap: 6px; flex: 1; }
-.take { min-width: 34px; height: 34px; border-radius: 17px; border: 1px solid var(--line); background: var(--surface); color: inherit; font: inherit; font-size: 14px; }
-.take[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); }
-.setup-foot { padding: 10px 16px calc(12px + var(--safe-bottom)); border-top: 1px solid var(--line); display: flex; flex-direction: column; gap: 6px; }
-.setup-foot[hidden] { display: none; }
-.setup-foot p { margin: 0; }
-.setup.cast-sheet { padding-bottom: 0; }
-/* how much of the audiobook is made, in the read-aloud bar */
-.listen-made { border: none; box-shadow: none; font-size: 12px; font-weight: 650; font-variant-numeric: tabular-nums; padding: 3px 8px; border-radius: 999px;
-  background: var(--accent-soft); color: var(--accent-soft-ink); }
-.listen-made.paused { background: var(--line2); color: var(--muted); }
 
 /* characters: everyone met so far, and an entry each (only what has been read) */
 .toc-people { display: flex; align-items: center; gap: 6px; margin: 0 0 8px; }

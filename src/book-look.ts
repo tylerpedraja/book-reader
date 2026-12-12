@@ -66,8 +66,6 @@ export function styleBook(rendition: Rendition, theme: string, fontSize: number,
     // Pictures fit inside one page instead of spilling over the text
     "img, svg, video": { "max-width": "100% !important", "max-height": "92vh !important", "object-fit": "contain", "break-inside": "avoid" },
     img: { height: "auto !important" },
-    // the paragraph being read aloud
-    ".tts-current": { background: "rgba(120, 160, 210, 0.2) !important", "border-radius": "4px", "box-decoration-break": "clone", "-webkit-box-decoration-break": "clone" },
   });
   rendition.hooks.content.register((contents: { addStylesheet: (u: string) => void }) => contents.addStylesheet(FONT_CSS));
 }

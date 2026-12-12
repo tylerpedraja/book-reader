@@ -15,20 +15,24 @@ let cleanup: (() => void) | undefined;
 async function route() {
   cleanup?.();
   cleanup = undefined;
-  app.replaceChildren();
+  // each screen draws into its own slot: one still loading when you've moved on draws into a slot no longer shown
+  const slot = document.createElement("div");
+  slot.style.display = "contents";
+  app.replaceChildren(slot);
   window.scrollTo(0, 0);
   const hash = location.hash.replace(/^#/, "") || "/";
   const [, page, arg] = hash.split("/");
   try {
     let done: void | (() => void) = undefined;
-    if (page === "book" && arg) done = await readerView(app, decodeURIComponent(arg));
-    else if (page === "spending") await spendingView(app);
-    else if (page === "settings") await settingsView(app);
-    else await libraryView(app);
-    cleanup = done || undefined;
+    if (page === "book" && arg) done = await readerView(slot, decodeURIComponent(arg));
+    else if (page === "spending") await spendingView(slot);
+    else if (page === "settings") await settingsView(slot);
+    else await libraryView(slot);
+    if (slot.isConnected) cleanup = done || undefined;
+    else done?.(); // moved on while it loaded
   } catch (e) {
     console.error(`Opening ${hash} failed:`, e);
-    app.replaceChildren(
+    slot.replaceChildren(
       h("div", { class: "page" },
         h("h1", { class: "serif" }, "Something went wrong"),
         h("p", {}, e instanceof Error ? e.message : String(e)),

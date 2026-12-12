@@ -2,7 +2,6 @@ import { db, getSettings, type BookRec, type ChapterRec, type ChatRec } from "./
 import { ANSWER_MODELS, answerModel, costOf, estimate, MODELS, recordSpend, type AnswerModel } from "./cost";
 import { bm25, chunk } from "./retrieval";
 import { generate, type Turn, type Usage } from "./gemini";
-import { DIRECTOR, directionRequest, parseDirections, type Character, type ToneMark } from "./direction";
 
 export { NoKeyError, friendlyError } from "./gemini";
 
@@ -23,7 +22,7 @@ async function run(opts: {
   return { text: r.text, model: r.model, usd, known, refused, usage: r.usage };
 }
 
-async function logSpend(book: BookRec, kind: "question" | "summary" | "direction", r: Result) {
+async function logSpend(book: BookRec, kind: "question" | "summary", r: Result) {
   await recordSpend({
     ts: Date.now(),
     bookId: book.id,
@@ -242,13 +241,3 @@ export async function ask(book: BookRec, p: Awaited<ReturnType<typeof prepare>>,
   return r;
 }
 
-/* ---------- directions for expressive reading aloud ---------- */
-
-export type { ToneMark, Character } from "./direction";
-
-export async function writeDirections(book: BookRec, chapterTitle: string, passages: string[], cast: Character[]): Promise<{ marks: ToneMark[][]; newCast: Character[] }> {
-  const req = directionRequest(book.title, chapterTitle, passages, cast);
-  const r = await run({ model: MODELS.lite, system: DIRECTOR, json: true, turns: [{ role: "user", text: req.text }], maxTokens: req.maxTokens });
-  await logSpend(book, "direction", r);
-  return parseDirections(r.text, passages);
-}

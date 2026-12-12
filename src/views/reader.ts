@@ -1,19 +1,13 @@
 import ePub, { type Rendition } from "epubjs";
-import { bookBytes, coverBlob, db, getSettings, saveSettings, type BookRec, type ListenAt, type PeopleRec, type VoiceEngine } from "../db";
+import { bookBytes, coverBlob, db, getSettings, saveSettings, type BookRec, type PeopleRec } from "../db";
 import { discoverPeople, loadPeople, peopleAt, peopleAuto, portraitsFresh, portraitsKept, writePortraits } from "../people";
 import { openPeople } from "./people";
 import { formatUsd, totals } from "../cost";
-import { createNarrator, type Chunk, type Place } from "../narrator";
-import { bookProgress, pauseBook, sendBook, startBook, type DesktopBook } from "../desktop";
 import { log } from "../log";
-import { createDirector } from "../director";
-import { blockElements } from "../tts";
 import { getChapters } from "../epub";
 import { ensureSummaries, type Position } from "../ai";
 import { createChat } from "./chat";
 import { createSearchPanel } from "./search-panel";
-import { openSetup } from "./setup";
-import { showProgress } from "./progress";
 import { flash, locate, openPeek } from "./peek";
 import { takePendingJump, setPendingJump, type Hit } from "../search";
 import { sanitizeBookDoc } from "../sanitize";
@@ -33,7 +27,6 @@ export async function readerView(root: HTMLElement, bookId: string) {
     return;
   }
   const bookRec: BookRec = rec;
-  let listenAt = (await d.get("kv", `listen|${bookId}`)) as ListenAt | undefined;
   const chapters = await getChapters(bookId);
   const settings = await getSettings();
 
@@ -204,7 +197,7 @@ export async function readerView(root: HTMLElement, bookId: string) {
 
   /* ---------- your place ---------- */
   // Your place is the first words of the page you last turned to (bookRec.cfi). Only reading moves it:
-  // turning a page, the slider, contents, a link, a search hit, the voice. The screen changing shape
+  // turning a page, the slider, contents, a link, a search hit. The screen changing shape
   // (Duo folded or opened, one page or two, rotation, fonts arriving, the app reopened) lays the book
   // out again and shows the page holding those same words; it never saves the new page's start,
   // which would creep backwards a little every time.
@@ -218,9 +211,7 @@ export async function readerView(root: HTMLElement, bookId: string) {
     movedAt = 0;
     clearTimeout(refitTimer);
     refitTimer = window.setTimeout(() => {
-      let idle = true;
-      try { idle = listen.state() === "idle"; } catch { /* reading aloud not set up yet */ }
-      if (bookRec.cfi && idle) rendition.display(bookRec.cfi).catch((e) => console.warn("refit failed", e));
+      if (bookRec.cfi) rendition.display(bookRec.cfi).catch((e) => console.warn("refit failed", e));
     }, 250);
   }
 
@@ -312,9 +303,6 @@ export async function readerView(root: HTMLElement, bookId: string) {
     if (clearSelection && !doc?.documentElement.dataset.selecting) clearSelection();
   });
   let lastLoc: { start: { cfi: string; index: number }; end: { cfi: string; index: number } } | undefined;
-  // While the voice reads on with the page left behind (you turned pages yourself, or the screen is
-  // off), your place in the book is the voice's, not the page's: the app opens there next time.
-  let voiceOwnsPlace = () => false;
   rendition.on("relocated", (loc: {
     start: { cfi: string; index: number; displayed: { page: number; total: number } };
     end: { index: number; displayed: { page: number; total: number } };
@@ -324,11 +312,11 @@ export async function readerView(root: HTMLElement, bookId: string) {
     pos.chapterIndex = loc.end.index;
     pos.title = chapterTitleAt(loc.start.index, loc.end.index === loc.start.index ? (loc.end as { cfi?: string }).cfi : undefined);
     pos.fraction = loc.end.displayed.total ? loc.end.displayed.page / loc.end.displayed.total : 0;
-    // the slider and % always show this page; the place kept in the book may be the voice's
+    // the slider and % show this page
     const shown = percentAt(loc.start.cfi) ?? bookRec.percent;
     if (shown !== undefined) slider.value = String(Math.round(shown * 1000));
     const moved = byReading();
-    if (moved && !voiceOwnsPlace()) {
+    if (moved) {
       bookRec.cfi = loc.start.cfi;
       bookRec.chapterIndex = pos.chapterIndex;
       bookRec.chapterFraction = pos.fraction;
@@ -344,7 +332,7 @@ export async function readerView(root: HTMLElement, bookId: string) {
     const pageId = `${loc.start.index + 1}.${loc.start.displayed.page}`;
     posLabel.dataset.page = pageId;
     posLabel.textContent = `p ${pageId}/${loc.start.displayed.total}` + (shown !== undefined ? ` · ${Math.round(shown * 100)}%` : "");
-    if (moved && !voiceOwnsPlace()) savePosition(300);
+    if (moved) savePosition(300);
 
     // Moving into a new chapter: quietly summarize the ones finished (Flash-Lite, ~0.2¢ each).
     if (pos.chapterIndex > lastChapterIndex) {
@@ -363,9 +351,9 @@ export async function readerView(root: HTMLElement, bookId: string) {
   }
 
   /* ---------- page turning ---------- */
-  const next = () => { listen.userMoved(); reading(); return rendition.next(); };
+  const next = () => { reading(); return rendition.next(); };
   const prev = () => {
-    listen.userMoved(); reading();
+    reading();
     const l = rendition.currentLocation() as unknown as { start?: { displayed?: { page: number } } };
     if (l?.start?.displayed?.page === 1) backInto = Date.now();
     return rendition.prev();
@@ -390,304 +378,6 @@ export async function readerView(root: HTMLElement, bookId: string) {
     for (const t of [300, 1000, 2000]) setTimeout(() => void settleAtEnd(), t);
   });
   rendition.on("linkClicked", reading);
-
-  /* ---------- read aloud ---------- */
-  const listen = setupListen();
-  voiceOwnsPlace = () => listen.ownsPlace();
-  aaBtn.before(listen.btn);
-  stage.after(listen.bar);
-  function setupListen() {
-    type Loaded = { sectionIndex: number; document: Document; cfiFromNode(n: Node): string; cfiFromRange(r: Range): string };
-    const loaded = (section: number) => (rendition.getContents() as unknown as Loaded[]).find((c) => c.sectionIndex === section);
-    let following = true;   // the page keeps up with the voice until you turn pages yourself
-    let ourMove = false;
-    let lastTurn = 0;
-    let marked: Element | null = null;
-    let current: Chunk | undefined;
-    let lastFrac = 0;
-
-    const playBtn = h("button", { class: "icon-btn listen-play", "aria-label": "Pause", onclick: () => narrator.toggle() }, icon("pause", 22));
-    const rateBtn = h("button", { class: "icon-btn listen-rate", "aria-label": "Reading speed", onclick: () => cycleRate() }, `${settings.ttsRate}×`);
-    const locateBtn = h("button", { class: "icon-btn listen-locate", "aria-label": "Back to the voice", hidden: true, onclick: () => { following = true; locateBtn.hidden = true; if (current) follow(current, 0, true); } }, icon("locate", 20));
-    // how much of the audiobook the desktop has made, while it's making it (tap: the voices menu, with more)
-    const madeBtn = h("button", { class: "listen-made", hidden: true, onclick: () => voiceMenu() });
-    const madeTick = async () => {
-      if (!bookRec.desktopAudio || engine() !== "chatterbox") { madeBtn.hidden = true; return; }
-      const p = await bookProgress(bookId).catch(() => undefined);
-      const pct = Math.floor((p?.made ?? (p?.total ? p.done / p.total : 0)) * 100); // the same as the bar in the voices menu
-      madeBtn.hidden = !p || p.done >= p.total;
-      madeBtn.textContent = `${pct}%`;
-      madeBtn.setAttribute("aria-label", `Audiobook generated: ${pct}%`);
-      madeBtn.title = p?.running ? "Generating the audiobook" : "Audiobook paused";
-      madeBtn.classList.toggle("paused", !p?.running);
-    };
-    setInterval(() => { if (!bar.hidden && bar.isConnected) void madeTick(); }, 5000);
-    const bar = h("div", { class: "listen-bar", hidden: true, role: "group", "aria-label": "Reading aloud" },
-      h("button", { class: "icon-btn", "aria-label": "Previous paragraph", onclick: () => narrator.skip(-1) }, icon("skipBack", 20)),
-      playBtn,
-      h("button", { class: "icon-btn", "aria-label": "Next paragraph", onclick: () => narrator.skip(1) }, icon("skipFwd", 20)),
-      rateBtn,
-      locateBtn,
-      madeBtn,
-      h("button", { class: "icon-btn", "aria-label": "Voices", onclick: () => voiceMenu() }, icon("voices", 20)),
-      h("button", { class: "icon-btn", "aria-label": "Stop reading aloud", onclick: () => narrator.stop() }, icon("close", 18)),
-    );
-    const btn = h("button", { class: "icon-btn listen-btn", "aria-label": "Read aloud", "aria-pressed": "false", onclick: () => startHere() }, icon("headphones"));
-    // how much of the audiobook is made, beside the headphones while it's being made
-    const badge = h("span", { class: "listen-badge", hidden: true });
-    btn.append(badge);
-    const badgeTick = async () => {
-      if (!bookRec.desktopAudio || engine() !== "chatterbox" || document.visibilityState === "hidden") { if (!bookRec.desktopAudio) badge.hidden = true; return; }
-      const p = await bookProgress(bookId).catch(() => undefined);
-      const pct = Math.floor((p?.made ?? (p?.total ? p.done / p.total : 0)) * 100);
-      badge.hidden = !p || p.done >= p.total || (!p.running && p.done === 0);
-      badge.textContent = `${pct}%`;
-      badge.classList.toggle("paused", !p?.running);
-      btn.setAttribute("aria-label", badge.hidden ? "Read aloud" : `Read aloud (audiobook ${pct}% made)`);
-    };
-    setInterval(() => { if (btn.isConnected) void badgeTick(); }, 10_000);
-    void badgeTick();
-
-    const RATES = [0.8, 1, 1.15, 1.3, 1.5, 1.75, 2];
-    function cycleRate() {
-      const r = RATES[(RATES.indexOf(settings.ttsRate) + 1) % RATES.length] ?? 1;
-      settings.ttsRate = r;
-      narrator.setRate(r);
-      rateBtn.textContent = `${r}×`;
-      saveSettings({ ttsRate: r });
-    }
-
-    const narrator = createNarrator({
-      book, bookRec, rate: settings.ttsRate,
-      director: createDirector(bookRec, (section) => chapterFor(section)?.title ?? ""),
-      onChunk: (c) => {
-        current = c;
-        lastFrac = 0;
-        follow(c, 0, true);
-        if ("mediaSession" in navigator) {
-          const art = coverBlob(bookRec);
-          navigator.mediaSession.metadata = new MediaMetadata({
-            title: pos.title ?? chapterFor(c.section)?.title ?? bookRec.title,
-            artist: bookRec.author,
-            album: bookRec.title,
-            ...(art ? { artwork: [{ src: coverUrl ||= URL.createObjectURL(art), type: art.type }] } : {}),
-          });
-        }
-      },
-      onProgress: (c, f) => { lastFrac = f; follow(c, f, false); },
-      onPlace: (p) => rememberPlace(p),
-      onState: (st) => {
-        bar.hidden = st === "idle";
-        if (!bar.hidden) void madeTick();
-        shell.classList.toggle("listening", st !== "idle");
-        btn.setAttribute("aria-pressed", String(st !== "idle"));
-        playBtn.replaceChildren(icon(st === "playing" || st === "loading" ? "pause" : "play", 22));
-        playBtn.setAttribute("aria-label", st === "paused" ? "Play" : "Pause");
-        playBtn.classList.toggle("loading", st === "loading");
-        if ("mediaSession" in navigator) navigator.mediaSession.playbackState = st === "playing" ? "playing" : st === "paused" ? "paused" : "none";
-        if (st === "idle") { unmark(); current = undefined; }
-        if (st === "paused" && listenAt) rememberPlace(listenAt, true);
-      },
-      onError: (m) => toast(m, 6000),
-      onWaiting: (w) => { if (w) toast("Your desktop is still making this part. It plays as soon as it’s ready.", 6000); },
-    });
-    let coverUrl = "";
-    if ("mediaSession" in navigator) {
-      const ms = navigator.mediaSession;
-      const set = (a: MediaSessionAction, f: () => void) => { try { ms.setActionHandler(a, f); } catch { /* not supported */ } };
-      set("play", () => narrator.toggle());
-      set("pause", () => narrator.toggle());
-      set("nexttrack", () => narrator.skip(1));
-      set("previoustrack", () => narrator.skip(-1));
-    }
-
-    function unmark() { marked?.classList.remove("tts-current"); marked = null; }
-
-    /** Where the voice is, kept with the book: pressing play on that page later carries on from
-     *  there (to the second), not from the top of the page. Kept at each new piece, and every few
-     *  seconds within one, since the phone may put the app away for good at any moment. */
-    let placeSaved = 0;
-    function rememberPlace(p: Place, now = false) {
-      listenAt = { section: p.section, block: p.block, i: p.i, t: p.t, at: Date.now() };
-      if (!now && p.t > 0 && Date.now() - placeSaved < 3000) return;
-      placeSaved = Date.now();
-      void d.put("kv", listenAt, `listen|${bookId}`).catch(() => undefined);
-    }
-
-    /** Where a character in a paragraph is, as a point in the book. */
-    function rangeAt(el: Element, offset: number): Range {
-      const doc = el.ownerDocument;
-      const walker = doc.createTreeWalker(el, NodeFilter.SHOW_TEXT);
-      let seen = 0, last: Text | null = null;
-      for (let n = walker.nextNode() as Text | null; n; n = walker.nextNode() as Text | null) {
-        // count like blockText does: runs of spaces are one
-        const len = n.data.replace(/\s+/g, " ").length;
-        last = n;
-        if (seen + len > offset) {
-          const r = doc.createRange();
-          const at = Math.min(n.data.length, Math.max(0, offset - seen));
-          r.setStart(n, at); r.setEnd(n, at);
-          return r;
-        }
-        seen += len;
-      }
-      const r = doc.createRange();
-      if (last) { r.setStart(last, last.data.length); r.setEnd(last, last.data.length); } else r.selectNodeContents(el);
-      return r;
-    }
-
-    const move = async (to: string) => {
-      ourMove = true;
-      reading();
-      try { await rendition.display(to); } finally { ourMove = false; }
-    };
-
-    /** Screen off, or the page left behind: remember the paragraph the voice is on as the place in
-     *  the book, without turning pages, so the app opens there even if the phone reloads it meanwhile. */
-    async function keepPlace(c: Chunk) {
-      try {
-        const item = book.spine.get(c.section) as unknown as { url: string; cfiFromElement(el: Element): string };
-        const doc = (await (book as unknown as { load(u: string): Promise<Document> }).load(item.url));
-        const el = blockElements(doc)[c.block];
-        if (!el) return;
-        bookRec.cfi = item.cfiFromElement(el);
-        bookRec.chapterIndex = c.section;
-        bookRec.percent = percentAt(bookRec.cfi) ?? bookRec.percent; // the slider stays on the page shown
-        savePosition(0);
-      } catch (e) { console.warn("couldn't keep the place", e); }
-    }
-
-    /** Light up the paragraph being read and, while following, keep it on screen. */
-    async function follow(c: Chunk, frac: number, start: boolean) {
-      // screen off: don't turn pages nobody sees (they'd all play out, one after another, when the
-      // screen comes back on); wake() goes straight to the voice instead
-      if (document.visibilityState === "hidden") { if (start) void keepPlace(c); return; }
-      let page = loaded(c.section);
-      if (!page && start && following) {
-        await move(book.spine.get(c.section).href);
-        page = loaded(c.section);
-      }
-      if (!page) return;
-      const el = blockElements(page.document)[c.block];
-      if (!el) return;
-      // the light keeps up even after you turn pages yourself (paging back, the paragraph shows
-      // where the voice is); only the page turning waits for Back to the voice
-      if (marked !== el) { unmark(); el.classList.add("tts-current"); marked = el; }
-      if (!following) { if (start) void keepPlace(c); return; }
-      if (!start && Date.now() - lastTurn < 700) return;
-      if (!lastLoc || !CFI) return;
-      let cfi: string;
-      try { cfi = page.cfiFromRange(rangeAt(el, c.offset + Math.floor(frac * c.text.length))); } catch { return; }
-      const cmp = new CFI();
-      const onPage = lastLoc.start.index === c.section && lastLoc.end.index === c.section
-        ? cmp.compare(cfi, lastLoc.start.cfi) >= 0 && cmp.compare(cfi, lastLoc.end.cfi) <= 0
-        : lastLoc.start.index <= c.section && c.section <= lastLoc.end.index;
-      if (onPage) return;
-      lastTurn = Date.now();
-      // just past the end of this page: turn it; anywhere else: go there
-      if (!start && lastLoc.end.index === c.section && cmp.compare(cfi, lastLoc.end.cfi) > 0) {
-        ourMove = true;
-        reading();
-        try { await rendition.next(); } finally { ourMove = false; }
-      } else await move(cfi);
-    }
-
-    /** The paragraph at the top of this page. */
-    function here() {
-      const section = lastLoc?.start.index ?? pos.chapterIndex;
-      let block = 0;
-      const page = loaded(section);
-      if (page && lastLoc && CFI) {
-        const cmp = new CFI();
-        blockElements(page.document).forEach((el, i) => {
-          try { if (cmp.compare(page.cfiFromNode(el), lastLoc!.start.cfi) <= 0) block = i; } catch { /* skip */ }
-        });
-      }
-      return { section, block };
-    }
-
-    /** Have the desktop make this book's audiobook (from here on first), and read aloud with it. It's sent
-     *  paused: the setup picks the voices first (openSetup), and its Next starts it. */
-    async function useDesktop(on: boolean): Promise<DesktopBook | undefined> {
-      if (narrator.state() !== "idle") narrator.stop();
-      let p: DesktopBook | undefined;
-      if (on) {
-        const { chunks, offsets } = await narrator.allChunks();
-        const { section, block } = here();
-        const list = chunks.slice(offsets[section], offsets[section + 1] ?? chunks.length);
-        const k = list.findIndex((c) => c.block >= block);
-        p = await sendBook(bookRec.id, bookRec.title, chunks.map((c) => ({ text: c.text, pause: c.pause })), offsets[section] + Math.max(0, k), false);
-      } else {
-        p = await pauseBook(bookRec.id).catch(() => undefined);
-      }
-      bookRec.desktopAudio = on;
-      await d.put("books", { ...(await d.get("books", bookId))!, desktopAudio: on });
-      return p;
-    }
-
-    /** Start reading at the paragraph at the top of this page. */
-    async function startHere() {
-      if (narrator.state() !== "idle") return narrator.toggle();
-      const s = await getSettings();
-      if (!settings.desktopUrl && !bookRec.desktopAudio) {
-        toast("Reading aloud needs your desktop: add its address and code in Settings.", 5000);
-        return;
-      }
-      // Chatterbox, but this book's audiobook isn't under way: its setup first (picks up where it was left)
-      if (engine() === "chatterbox") {
-        const p = bookRec.desktopAudio ? await bookProgress(bookId).catch(() => null) : undefined;
-        if (p !== null && (!p || (!p.running && p.done === 0))) return generate();
-      }
-      following = true;
-      locateBtn.hidden = true;
-      const section = lastLoc?.start.index ?? pos.chapterIndex;
-      // the paragraph at the top of the page (or running onto it), and the last one starting on it
-      let block = 0, last = lastLoc && lastLoc.end.index > section ? Infinity : -1;
-      const page = loaded(section);
-      if (page && lastLoc && CFI) {
-        const cmp = new CFI();
-        blockElements(page.document).forEach((el, i) => {
-          try {
-            const at = page.cfiFromNode(el);
-            if (cmp.compare(at, lastLoc!.start.cfi) <= 0) block = i;
-            if (lastLoc!.end.index === section && cmp.compare(at, lastLoc!.end.cfi) <= 0) last = i;
-          } catch { /* skip */ }
-        });
-      } else last = Infinity;
-      // the voice stopped on this page: carry on from exactly there, not from the top of the page
-      const was = listenAt;
-      if (was && was.section === section && was.block >= block && was.block <= Math.max(block, last))
-        return narrator.start(was.section, was.block, { i: was.i, t: was.t });
-      await narrator.start(section, block);
-    }
-
-    // a newly drawn page: light the paragraph again, at the place the voice has got to (not its start,
-    // which may be a page back)
-    onEveryPage(() => { if (current) requestAnimationFrame(() => follow(current!, lastFrac, false)); });
-
-    return {
-      bar, btn, useDesktop, startHere, badgeTick,
-      stop: () => narrator.stop(),
-      state: () => narrator.state(),
-      /** Back from the lock screen: show the page the voice is on, in one move. */
-      async wake() {
-        if (!current || !following || narrator.state() === "idle") return false;
-        lastTurn = 0;
-        await follow(current, lastFrac, true);
-        return true;
-      },
-      /** The page is unseen, or left behind while the voice reads on (paused, the page is yours again). */
-      ownsPlace() {
-        const st = narrator.state();
-        return document.visibilityState === "hidden" ? st !== "idle" : !following && (st === "playing" || st === "loading");
-      },
-      userMoved() {
-        if (ourMove || narrator.state() === "idle") return;
-        following = false;
-        locateBtn.hidden = false;
-      },
-    };
-  }
 
   // Full-page reading: a tap in the middle hides the title and progress bars;
   // a tap at the very top or bottom of the page brings them back.
@@ -865,52 +555,6 @@ export async function readerView(root: HTMLElement, bookId: string) {
     showSelBar(text, () => contents.window.getSelection()?.removeAllRanges(), r, contents.window.frameElement as HTMLElement | null);
   });
 
-  /* ---------- the desktop's audiobook ---------- */
-  function desktopNote(p: DesktopBook | undefined, el: HTMLElement) {
-    if (!p) { el.textContent = "Off: read aloud with Google’s voice"; return; }
-    let said = "";
-    showProgress(bookId, el, p, (t) => { if (t !== said) log("info", `desktop book: ${(said = t)}`); });
-  }
-
-  /** Generate Audiobook, the simple way: one yes, then it's made with a voice picked for everyone (changed later,
-   *  from the voices menu, if one doesn't suit); how far it's got shows beside the headphones. */
-  async function generate() {
-    if (!confirm(`Generate the audiobook of “${bookRec.title}”? A voice is picked for each character; you can change any later. About $5–8.`)) return;
-    try {
-      await listen.useDesktop(true);
-      await startBook(bookId);
-      toast("Generating the audiobook. Tap the headphones to listen as it’s made.", 6000);
-    } catch (e) { toast(e instanceof Error ? e.message : String(e), 6000); }
-    void listen.badgeTick();
-  }
-
-  /** Generate Audiobook (characters, then their voices); the book goes to the desktop first if it isn't there. */
-  function setup() {
-    openSetup(root, bookId, {
-      prepare: bookRec.desktopAudio ? undefined : async () => { await listen.useDesktop(true); },
-      onListen: () => void listen.startHere(),
-    });
-  }
-
-  /** What reads this book aloud: Chatterbox on the desktop. (Google's voice was taken out; a voice of
-   *  our own replaces it.) */
-  function engine(): VoiceEngine { return "chatterbox"; }
-  const voiceMenu = () => { if (popover.hidden || popover.dataset.kind !== "voice") togglePopover("voice"); };
-
-  /** The voices menu (from the read-aloud bar, or the first play): this book's audiobook and its
-   *  characters' voices. */
-  function voiceRows() {
-    const note = h("div", { class: "muted small" });
-    const action = h("button", { class: `btn small${bookRec.desktopAudio ? "" : " primary"}`, onclick: () => { closePopover(); if (bookRec.desktopAudio) setup(); else void generate(); } },
-        bookRec.desktopAudio ? "Character voices" : "Generate Audiobook");
-    if (!bookRec.desktopAudio) note.textContent = "The desktop makes this book’s audiobook, a voice for each character: about $2–6.";
-    else showProgress(bookId, note);
-    return [
-      h("div", { class: "pop-row voice-row" }, note, action),
-      settings.desktopUrl ? "" : h("div", { class: "muted small pop-note" }, "Chatterbox needs your desktop: set it up in Settings."),
-    ];
-  }
-
   /* ---------- Aa and contents ---------- */
   function closePopover() {
     popover.hidden = true;
@@ -918,13 +562,12 @@ export async function readerView(root: HTMLElement, bookId: string) {
     tocBtn.setAttribute("aria-expanded", "false");
   }
 
-  function togglePopover(kind: "aa" | "toc" | "voice") {
+  function togglePopover(kind: "aa" | "toc") {
     if (!popover.hidden && popover.dataset.kind === kind) return closePopover();
     popover.dataset.kind = kind;
     aaBtn.setAttribute("aria-expanded", String(kind === "aa"));
     tocBtn.setAttribute("aria-expanded", String(kind === "toc"));
-    if (kind === "voice") popover.replaceChildren(...voiceRows());
-    else if (kind === "aa") {
+    if (kind === "aa") {
       const setSize = async (delta: number) => {
         const s = await getSettings();
         const size = Math.min(180, Math.max(70, s.fontSize + delta));
@@ -1056,13 +699,8 @@ export async function readerView(root: HTMLElement, bookId: string) {
   }
   const onVisibility = () => {
     if (document.visibilityState === "hidden") { hiddenAt = Date.now(); flushSave(); return; }
-    // reading aloud: go straight to where the voice is (drawing the page again first if it's blank)
-    if (listen.state() !== "idle") {
-      void (pageIsBlank() ? redraw() : Promise.resolve()).then(() => listen.wake());
-      return;
-    }
-    // blank: draw it again; away a while (and not reading aloud): redraw anyway, it's cheap and safe
-    if (pageIsBlank() || (Date.now() - hiddenAt > 60_000 && listen.state() === "idle")) void redraw();
+    // blank: draw it again; away a while: redraw anyway, it's cheap and safe
+    if (pageIsBlank() || Date.now() - hiddenAt > 60_000) void redraw();
   };
   const onPageShow = (e: PageTransitionEvent) => { if (e.persisted || pageIsBlank()) void redraw(); };
   document.addEventListener("visibilitychange", onVisibility);
@@ -1071,7 +709,6 @@ export async function readerView(root: HTMLElement, bookId: string) {
   return () => {
     document.removeEventListener("visibilitychange", onVisibility);
     window.removeEventListener("pageshow", onPageShow);
-    listen.stop();
     window.removeEventListener("keydown", onKey);
     stopHinge();
     ro.disconnect();

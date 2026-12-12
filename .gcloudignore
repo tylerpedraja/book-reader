@@ -1,9 +1,0 @@
-# What cloud/deploy.ps1 sends to Cloud Build: only what the cloud image needs
-*
-!cloud/
-!cloud/**
-cloud/node_modules/
-!desktop/
-!desktop/speakers.ts
-!src/
-!src/direction.ts

@@ -2,7 +2,6 @@ import { getSettings, saveSettings, type Settings } from "../db";
 import { makeBackup, restoreBackup, shareOrDownload } from "../backup";
 import { h, icon, timeAgo, toast } from "../ui";
 import { BUILD, clearLog, copyLog } from "../log";
-import { clearSavedAudio, savedAudioSize } from "../tts";
 import { ANSWER_MODELS, estimate, formatUsd, MODELS } from "../cost";
 
 export async function settingsView(root: HTMLElement) {
@@ -41,27 +40,6 @@ export async function settingsView(root: HTMLElement) {
     value: s.geminiKey,
     oninput: () => save({ geminiKey: keyInput.value.trim() }),
   }) as HTMLInputElement;
-
-  const deskUrl = h("input", {
-    id: "desktop-url", type: "url", autocomplete: "off", spellcheck: false, placeholder: "https://your-pc.your-tailnet.ts.net",
-    value: s.desktopUrl, oninput: () => save({ desktopUrl: deskUrl.value.trim() }),
-  }) as HTMLInputElement;
-  const deskCode = h("input", {
-    id: "desktop-code", type: "password", autocomplete: "off", spellcheck: false,
-    value: s.desktopToken, oninput: () => save({ desktopToken: deskCode.value.trim() }),
-  }) as HTMLInputElement;
-
-  const audioMb = (await savedAudioSize()) / 1e6;
-
-  const clearAudioBtn = h("button", {
-    class: "btn",
-    onclick: async () => {
-      if (!confirm("Delete all saved read-aloud audio? Hearing it again will cost the same as the first time.")) return;
-      await clearSavedAudio();
-      toast("Saved audio deleted");
-      settingsView(root);
-    },
-  }, `Delete saved audio · ${audioMb < 0.1 ? "0" : audioMb.toFixed(1)} MB`);
 
   function segmented<T extends string>(name: string, options: [T, string][], current: T, onPick: (v: T) => void) {
     const wrap = h("div", { class: "segmented", role: "group", "aria-label": name });
@@ -149,16 +127,6 @@ export async function settingsView(root: HTMLElement) {
             })(),
           ),
         ),
-      ),
-
-      h("section", { class: "section" },
-        h("h2", { class: "label" }, "Chatterbox"),
-        h("div", { class: "card list" },
-          h("div", { class: "row stack" }, h("label", { for: "desktop-url" }, "Desktop address"), deskUrl),
-          h("div", { class: "row stack" }, h("label", { for: "desktop-code" }, "Desktop code"), deskCode),
-        ),
-        h("p", { class: "muted small" }, "Your always-on computer makes a book’s whole audiobook, with a voice for every character, on rented RunPod GPUs: about $2–6 a book. Each book asks before it starts; you can listen while it’s still being made. The code is in the desktop’s config.json and stays on this phone."),
-        h("div", { class: "button-row" }, clearAudioBtn),
       ),
 
       h("section", { class: "section" },
