@@ -4,7 +4,7 @@ import { discoverPeople, loadPeople, peopleAt, peopleAuto, portraitsFresh, portr
 import { openPeople } from "./people";
 import { formatUsd, totals } from "../cost";
 import { createNarrator, type Chunk, type Place } from "../narrator";
-import { bookProgress, pauseBook, sendBook, type DesktopBook } from "../desktop";
+import { bookProgress, pauseBook, sendBook, startBook, type DesktopBook } from "../desktop";
 import { log } from "../log";
 import { createDirector } from "../director";
 import { blockElements } from "../tts";
@@ -339,7 +339,10 @@ export async function readerView(root: HTMLElement, bookId: string) {
       pos.title ?? ch?.title ? h("span", { class: "muted" }, ` · ${pos.title ?? ch?.title}`) : "",
     );
     posLabel.dataset.cfi = loc.start.cfi; // tests use it to see the page changed
-    posLabel.textContent = shown !== undefined ? `${Math.round(shown * 100)}%` : "";
+    // Page id: book section . page within it (pages count from 1), so you can say "went 18.1 → 17.9".
+    const pageId = `${loc.start.index + 1}.${loc.start.displayed.page}`;
+    posLabel.dataset.page = pageId;
+    posLabel.textContent = `p ${pageId}/${loc.start.displayed.total}` + (shown !== undefined ? ` · ${Math.round(shown * 100)}%` : "");
     if (moved && !voiceOwnsPlace()) savePosition(300);
 
     // Moving into a new chapter: quietly summarize the ones finished (Flash-Lite, ~0.2¢ each).
@@ -405,6 +408,20 @@ export async function readerView(root: HTMLElement, bookId: string) {
       h("button", { class: "icon-btn", "aria-label": "Stop reading aloud", onclick: () => narrator.stop() }, icon("close", 18)),
     );
     const btn = h("button", { class: "icon-btn listen-btn", "aria-label": "Read aloud", "aria-pressed": "false", onclick: () => startHere() }, icon("headphones"));
+    // how much of the audiobook is made, beside the headphones while it's being made
+    const badge = h("span", { class: "listen-badge", hidden: true });
+    btn.append(badge);
+    const badgeTick = async () => {
+      if (!bookRec.desktopAudio || engine() !== "chatterbox" || document.visibilityState === "hidden") { if (!bookRec.desktopAudio) badge.hidden = true; return; }
+      const p = await bookProgress(bookId).catch(() => undefined);
+      const pct = Math.floor((p?.made ?? (p?.total ? p.done / p.total : 0)) * 100);
+      badge.hidden = !p || p.done >= p.total || (!p.running && p.done === 0);
+      badge.textContent = `${pct}%`;
+      badge.classList.toggle("paused", !p?.running);
+      btn.setAttribute("aria-label", badge.hidden ? "Read aloud" : `Read aloud (audiobook ${pct}% made)`);
+    };
+    setInterval(() => { if (btn.isConnected) void badgeTick(); }, 10_000);
+    void badgeTick();
 
     const RATES = [0.8, 1, 1.15, 1.3, 1.5, 1.75, 2];
     function cycleRate() {
@@ -590,7 +607,7 @@ export async function readerView(root: HTMLElement, bookId: string) {
       // Chatterbox, but this book's audiobook isn't under way: its setup first (picks up where it was left)
       if (engine() === "chatterbox") {
         const p = bookRec.desktopAudio ? await bookProgress(bookId).catch(() => null) : undefined;
-        if (p !== null && (!p || (!p.running && p.done === 0))) return setup();
+        if (p !== null && (!p || (!p.running && p.done === 0))) return generate();
       }
       if (!s.geminiKey && !bookRec.desktopAudio) {
         toast("Add your Gemini API key in Settings.", 5000);
@@ -624,7 +641,7 @@ export async function readerView(root: HTMLElement, bookId: string) {
     onEveryPage(() => { if (current) requestAnimationFrame(() => follow(current!, lastFrac, false)); });
 
     return {
-      bar, btn, useDesktop, startHere,
+      bar, btn, useDesktop, startHere, badgeTick,
       stop: () => narrator.stop(),
       state: () => narrator.state(),
       /** Back from the lock screen: show the page the voice is on, in one move. */
@@ -830,6 +847,18 @@ export async function readerView(root: HTMLElement, bookId: string) {
     showProgress(bookId, el, p, (t) => { if (t !== said) log("info", `desktop book: ${(said = t)}`); });
   }
 
+  /** Generate Audiobook, the simple way: one yes, then it's made with a voice picked for everyone (changed later,
+   *  from the voices menu, if one doesn't suit); how far it's got shows beside the headphones. */
+  async function generate() {
+    if (!confirm(`Generate the audiobook of “${bookRec.title}”? A voice is picked for each character; you can change any later. About $5–8.`)) return;
+    try {
+      await listen.useDesktop(true);
+      await startBook(bookId);
+      toast("Generating the audiobook. Tap the headphones to listen as it’s made.", 6000);
+    } catch (e) { toast(e instanceof Error ? e.message : String(e), 6000); }
+    void listen.badgeTick();
+  }
+
   /** Generate Audiobook (characters, then their voices); the book goes to the desktop first if it isn't there. */
   function setup() {
     openSetup(root, bookId, {
@@ -859,7 +888,7 @@ export async function readerView(root: HTMLElement, bookId: string) {
       popover.replaceChildren(...voiceRows());
     };
     const action = e === "gemini" ? ""
-      : h("button", { class: `btn small${bookRec.desktopAudio ? "" : " primary"}`, onclick: () => { closePopover(); setup(); } },
+      : h("button", { class: `btn small${bookRec.desktopAudio ? "" : " primary"}`, onclick: () => { closePopover(); if (bookRec.desktopAudio) setup(); else void generate(); } },
         bookRec.desktopAudio ? "Character voices" : "Generate Audiobook");
     if (e === "gemini") note.textContent = "Google’s voice, made as you listen.";
     else if (!bookRec.desktopAudio) note.textContent = "The desktop makes this book’s audiobook, a voice for each character: about $2–6.";

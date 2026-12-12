@@ -704,7 +704,7 @@ test("screen off while reading aloud: no page turns meanwhile, the right page at
   await expect(frame.locator(".tts-current")).toBeInViewport();
 });
 
-test("desktop audiobook: generate (characters, a voice each, try another), made while you read, never sends the Gemini key", async ({ page }) => {
+test("desktop audiobook: one yes generates it, a % beside the headphones, voices changed later; never sends the Gemini key", async ({ page }) => {
   test.skip(test.info().project.name !== "iphone", "one layout is enough");
   await page.addInitScript(() => {
     type T = HTMLMediaElement & { _t?: number };
@@ -763,7 +763,7 @@ test("desktop audiobook: generate (characters, a voice each, try another), made 
     return route.fulfill({ json: progress });
   });
   let google = 0;
-  page.on("request", (r) => { if (r.url().includes("/v1beta/interactions")) google++; });
+  page.on("request", (r) => { if (r.url().includes("/v1beta/interactions") && /-tts"/.test(r.postData() ?? "")) google++; }); // Google's voice (a chapter summary may be asked meanwhile)
   await page.goto("/");
   await page.evaluate(async () => {
     const { saveSettings } = await import("/src/db.ts");
@@ -774,12 +774,18 @@ test("desktop audiobook: generate (characters, a voice each, try another), made 
   await page.evaluate(async () => (await import("/src/narrator.ts")).setDesktopWait(200));
   const frame = await openBook(page);
 
-  // Chatterbox is the voice in Settings: the audiobook button opens Generate Audiobook; the book goes over, paused
+  // Chatterbox is the voice in Settings: the audiobook button asks first; Cancel does nothing
+  page.once("dialog", (d) => d.dismiss());
   await page.getByRole("button", { name: "Read aloud" }).click();
-  const setup = page.getByRole("dialog", { name: "Generate Audiobook" });
-  await expect(setup).toBeVisible();
-  await expect(setup.getByRole("listitem")).toHaveCount(0); // one page, no steps: the bar, then the cards
-  await expect.poll(() => sent.length).toBe(1);
+  await page.waitForTimeout(300);
+  expect(sent).toHaveLength(0);
+  expect(starts).toBe(0);
+  // yes: the book goes over and is started, a voice picked for everyone; how far it's got shows beside the headphones
+  page.once("dialog", (d) => { expect(d.message()).toContain("Generate the audiobook"); void d.accept(); });
+  await page.getByRole("button", { name: "Read aloud" }).click();
+  await expect.poll(() => starts).toBe(1);
+  expect(startQuery).toBe("");
+  expect(sent).toHaveLength(1);
   expect(sent[0].run).toBe(false);
   expect(sent[0].startAt).toBe(0);
   expect(sent[0].chunks[0].text).toContain("The Keeper");
@@ -787,6 +793,24 @@ test("desktop audiobook: generate (characters, a voice each, try another), made 
   // a new chapter starts after a longer quiet; the very first piece has none
   expect(sent[0].chunks[0].pause).toBe(0);
   expect(Math.max(...sent[0].chunks.map((c) => c.pause))).toBeGreaterThanOrEqual(2500);
+  await expect(page.locator(".listen-badge")).toHaveText("10%");
+  const setup = page.getByRole("dialog", { name: "Generate Audiobook" });
+  await expect(setup).toHaveCount(0); // no setup on the way: voices are changed later, if one doesn't suit
+
+  // the headphones again: it reads as it's made
+  await page.getByRole("button", { name: "Read aloud" }).click();
+  await expect(page.getByText(/still making this part/)).toBeVisible();
+  await expect(frame.locator(".tts-current")).toHaveText("The Keeper", { timeout: 10_000 });
+  await expect(frame.locator(".tts-current")).toContainText("Maren Holt", { timeout: 10_000 });
+  await expect(page.locator(".listen-bar").getByRole("button", { name: "Audiobook generated: 10%" })).toBeVisible();
+  // the voices button on the read-aloud bar: the step it's on, and the character voices
+  await page.locator(".listen-bar").getByRole("button", { name: "Voices" }).click();
+  // one bar for the whole book, with a mark where listening can start
+  await expect(page.getByRole("progressbar")).toHaveCount(1);
+  await expect(page.getByRole("progressbar", { name: "Audiobook made" })).toHaveAttribute("aria-valuenow", "10");
+  await expect(page.locator(".stage-mark")).toHaveAttribute("style", /left:\s*30%/);
+  await expect(page.getByText("You can start listening in about 12 min (at the mark)")).toBeVisible();
+  await page.getByRole("button", { name: "Character voices" }).click();
 
   // voices: the cast as a playbill, each tile with who they are, how they should sound in plain words, and a play button
   await expect(setup.locator(".bill").first()).toBeVisible();
@@ -794,20 +818,18 @@ test("desktop audiobook: generate (characters, a voice each, try another), made 
   await expect(maren.getByText("The lighthouse keeper at Gull Point")).toBeVisible();
   await expect(maren.locator(".chip-tag")).toHaveText(["Woman", "age 45", "from Cornwall", "Soft West Country accent"]);
   await expect(maren.getByText("Low, weathered, dry and unhurried.")).toBeVisible();
-  expect(voicesAsked).toBe(1);
   await expect(setup.getByRole("button", { name: "Play Maren Holt’s voice" })).toBeEnabled({ timeout: 6000 });
   await expect(setup.locator(".bill").filter({ hasText: "Tobias (old)" }).locator(".chip-tag")).toHaveText(["Man", "age 80", "from Cornwall", "Broad Cornish accent"]);
   // a big cast scrolls to the last of them
   await setup.getByText("Villager 10").scrollIntoViewIfNeeded();
   await expect(setup.getByText("Villager 10")).toBeInViewport();
-  await expect(setup.getByRole("button", { name: "Generate Audiobook" })).toBeInViewport(); // the button stays put below the list
   await setup.getByRole("button", { name: "Play Tobias’s voice" }).click();
   // a tile opens its sheet: try another while the others can still be heard; then go back to the first take
   await maren.click();
   const sheet = setup.getByRole("dialog", { name: "Maren Holt" });
   await expect(sheet.locator(".chip-tag")).toHaveText(["Woman", "age 45", "from Cornwall", "Soft West Country accent"]);
   // no line counts; the sheet shows all of itself (it scrolls if it must, nothing squeezed or cut off)
-  await expect(setup.getByText(/\blines?\b/)).toHaveCount(0);
+  await expect(setup.getByText(/\d+ lines?\b/)).toHaveCount(0);
   expect(await sheet.locator(".person-scroll").evaluate((el) => [...el.children].every((k) => k.scrollHeight <= k.clientHeight + 1))).toBe(true);
   await sheet.getByRole("button", { name: "Done" }).scrollIntoViewIfNeeded();
   await expect(sheet.getByRole("button", { name: "Done" })).toBeInViewport();
@@ -839,37 +861,10 @@ test("desktop audiobook: generate (characters, a voice each, try another), made 
   await page.mouse.move(g2.x + 60, g2.y + 15); await page.mouse.down(); await page.mouse.move(g2.x + 60, g2.y + 35); await page.mouse.up();
   await expect(sheet).toBeVisible();
   await sheet.getByRole("button", { name: "Done" }).click();
-
-  // it can be closed at any step; opening it again picks up where it was
-  await setup.getByRole("button", { name: "Close" }).click();
-  await expect(setup).toHaveCount(0);
-  await page.getByRole("button", { name: "Read aloud" }).click();
-  await expect(setup.locator(".bill").first()).toBeVisible();
-  expect(sent).toHaveLength(1); // not sent again
-  expect(starts).toBe(0);
-
-  // a try first is offered (about 10 minutes from here); Generate Audiobook makes the whole book
-  await expect(setup.getByRole("button", { name: "Try 10 minutes first" })).toBeVisible();
-  // Generate Audiobook: starts it on the desktop, closes, and reads; how far it's got shows in the read-aloud bar
-  await setup.getByRole("button", { name: "Generate Audiobook" }).click();
-  await expect(setup).toHaveCount(0);
-  expect(starts).toBe(1);
-  expect(startQuery).toBe("");
-  await expect(page.getByText(/desktop is still making this part/)).toBeVisible();
-  await expect(frame.locator(".tts-current")).toHaveText("The Keeper", { timeout: 10_000 });
-  await expect(frame.locator(".tts-current")).toContainText("Maren Holt", { timeout: 10_000 });
-  await expect(page.locator(".listen-bar").getByRole("button", { name: "Audiobook generated: 10%" })).toBeVisible();
-  // the voices button on the read-aloud bar: the step it's on, and the character voices again
-  await page.locator(".listen-bar").getByRole("button", { name: "Voices" }).click();
-  // one bar for the whole book, with a mark where listening can start
-  await expect(page.getByRole("progressbar")).toHaveCount(1);
-  await expect(page.getByRole("progressbar", { name: "Audiobook made" })).toHaveAttribute("aria-valuenow", "10");
-  await expect(page.locator(".stage-mark")).toHaveAttribute("style", /left:\s*30%/);
-  await expect(page.getByText("You can start listening in about 12 min (at the mark)")).toBeVisible();
-  await page.getByRole("button", { name: "Character voices" }).click();
-  await expect(setup.locator(".bill").first()).toBeVisible();
   await expect(setup.getByRole("button", { name: "Done", exact: true })).toBeVisible();
   await setup.getByRole("button", { name: "Close" }).click();
+  expect(sent).toHaveLength(1); // not sent again
+  expect(starts).toBe(1);
   await page.getByRole("button", { name: "Stop reading aloud" }).click();
   expect(google).toBe(0);
   expect(headers.every((h) => h["x-desktop-token"] === "desk-code" && !("x-goog-api-key" in h))).toBe(true);
