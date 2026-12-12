@@ -604,14 +604,14 @@ export async function readerView(root: HTMLElement, bookId: string) {
     async function startHere() {
       if (narrator.state() !== "idle") return narrator.toggle();
       const s = await getSettings();
+      if (!settings.desktopUrl && !bookRec.desktopAudio) {
+        toast("Reading aloud needs your desktop: add its address and code in Settings.", 5000);
+        return;
+      }
       // Chatterbox, but this book's audiobook isn't under way: its setup first (picks up where it was left)
       if (engine() === "chatterbox") {
         const p = bookRec.desktopAudio ? await bookProgress(bookId).catch(() => null) : undefined;
         if (p !== null && (!p || (!p.running && p.done === 0))) return generate();
-      }
-      if (!s.geminiKey && !bookRec.desktopAudio) {
-        toast("Add your Gemini API key in Settings.", 5000);
-        return;
       }
       following = true;
       locateBtn.hidden = true;
@@ -867,40 +867,20 @@ export async function readerView(root: HTMLElement, bookId: string) {
     });
   }
 
-  /** What reads this book aloud: its own choice, else Chatterbox once its audiobook was made, else Settings. */
-  function engine(): VoiceEngine {
-    const e = bookRec.voiceEngine ?? (bookRec.desktopAudio ? "chatterbox" : settings.voiceEngine);
-    return e === "chatterbox" && settings.desktopUrl ? "chatterbox" : "gemini";
-  }
+  /** What reads this book aloud: Chatterbox on the desktop. (Google's voice was taken out; a voice of
+   *  our own replaces it.) */
+  function engine(): VoiceEngine { return "chatterbox"; }
   const voiceMenu = () => { if (popover.hidden || popover.dataset.kind !== "voice") togglePopover("voice"); };
 
-  /** The voices menu (from the read-aloud bar, or the first play under Chatterbox): Gemini or
-   *  Chatterbox for this book, and its characters' voices. */
+  /** The voices menu (from the read-aloud bar, or the first play): this book's audiobook and its
+   *  characters' voices. */
   function voiceRows() {
-    const e = engine();
     const note = h("div", { class: "muted small" });
-    const pick = (v: VoiceEngine) => async () => {
-      if (v === engine()) return;
-      bookRec.voiceEngine = v;
-      await d.put("books", { ...(await d.get("books", bookId))!, voiceEngine: v });
-      // back to Gemini: the desktop stops making this book (it keeps what it made)
-      if (v === "gemini" && bookRec.desktopAudio) await listen.useDesktop(false).catch(() => undefined);
-      popover.replaceChildren(...voiceRows());
-    };
-    const action = e === "gemini" ? ""
-      : h("button", { class: `btn small${bookRec.desktopAudio ? "" : " primary"}`, onclick: () => { closePopover(); if (bookRec.desktopAudio) setup(); else void generate(); } },
+    const action = h("button", { class: `btn small${bookRec.desktopAudio ? "" : " primary"}`, onclick: () => { closePopover(); if (bookRec.desktopAudio) setup(); else void generate(); } },
         bookRec.desktopAudio ? "Character voices" : "Generate Audiobook");
-    if (e === "gemini") note.textContent = "Google’s voice, made as you listen.";
-    else if (!bookRec.desktopAudio) note.textContent = "The desktop makes this book’s audiobook, a voice for each character: about $2–6.";
+    if (!bookRec.desktopAudio) note.textContent = "The desktop makes this book’s audiobook, a voice for each character: about $2–6.";
     else showProgress(bookId, note);
     return [
-      h("div", { class: "pop-row" },
-        h("span", {}, "This book"),
-        h("div", { class: "segmented", role: "group", "aria-label": "Read this book with" },
-          ([["gemini", "Gemini"], ["chatterbox", "Chatterbox"]] as const).map(([v, label]) =>
-            h("button", { "aria-pressed": String(e === v), disabled: v === "chatterbox" && !settings.desktopUrl, onclick: pick(v) }, label)),
-        ),
-      ),
       h("div", { class: "pop-row voice-row" }, note, action),
       settings.desktopUrl ? "" : h("div", { class: "muted small pop-note" }, "Chatterbox needs your desktop: set it up in Settings."),
     ];

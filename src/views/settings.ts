@@ -2,8 +2,8 @@ import { getSettings, saveSettings, type Settings } from "../db";
 import { makeBackup, restoreBackup, shareOrDownload } from "../backup";
 import { h, icon, timeAgo, toast } from "../ui";
 import { BUILD, clearLog, copyLog } from "../log";
-import { audioType, clearSavedAudio, GEMINI_MODELS, geminiHourly, geminiVoice, savedAudioSize, STEADY, synthesizeGemini, VOICES } from "../tts";
-import { ANSWER_MODELS, estimate, formatUsd, MODELS, spendSince, startOfMonth } from "../cost";
+import { clearSavedAudio, savedAudioSize } from "../tts";
+import { ANSWER_MODELS, estimate, formatUsd, MODELS } from "../cost";
 
 export async function settingsView(root: HTMLElement) {
   const s = await getSettings();
@@ -51,50 +51,8 @@ export async function settingsView(root: HTMLElement) {
     value: s.desktopToken, oninput: () => save({ desktopToken: deskCode.value.trim() }),
   }) as HTMLInputElement;
 
-  const curVoice = geminiVoice(s.ttsVoice);
-  const known = VOICES.some(([v]) => v === curVoice);
-  const voiceSelect = h("select", {
-    id: "tts-voice",
-    onchange: () => save({ ttsVoice: voiceSelect.value }),
-  }, ...(known ? [] : [[curVoice, curVoice] as [string, string]]).concat(VOICES).map(([v, label]) =>
-    h("option", { value: v, ...(v === curVoice ? { selected: true } : {}) }, label))) as HTMLSelectElement;
-
-  let sample: HTMLAudioElement | undefined;
-  const previewBtn = h("button", {
-    class: "icon-btn",
-    "aria-label": "Hear this voice",
-    onclick: async () => {
-      const cur = { ...(await getSettings()), ...draft };
-      if (!cur.geminiKey) return toast("Add the Gemini API key first");
-      if (draft.geminiKey !== undefined && draft.geminiKey !== s.geminiKey) return toast("Save the new key first");
-      try {
-        const lines = ["The beam swept the water every nine seconds, as it always had.", "And then, out in the dark, something answered it."];
-        const bytes = cur.ttsEngine === "gemini"
-          ? await synthesizeGemini(lines, ["calm, even narration", "hushed, uneasy, strongly"], voiceSelect.value, cur.ttsGeminiModel)
-          : await synthesizeGemini([lines.join(" ")], [STEADY], voiceSelect.value, cur.ttsGeminiModel);
-        sample?.pause();
-        sample = new Audio(URL.createObjectURL(new Blob([bytes], { type: audioType(bytes) })));
-        await sample.play();
-      } catch (e) {
-        toast(e instanceof Error ? e.message : "Couldn't play the sample", 6000);
-      }
-    },
-  }, icon("play", 18));
-
   const audioMb = (await savedAudioSize()) / 1e6;
 
-  // what reading aloud has cost this month (voice and tone marks)
-  const monthRecs = (await spendSince(startOfMonth())).recs;
-  const voiceRecs = monthRecs.filter((r) => r.kind === "audio");
-  const dirRecs = monthRecs.filter((r) => r.kind === "direction");
-  const hours = voiceRecs.reduce((a, r) => a + (r.model.includes("Chirp") ? r.inputTokens / 50_000 : r.outputTokens / 25 / 3600), 0);
-  const voiceUsd = voiceRecs.reduce((a, r) => a + r.usd, 0);
-  const dirUsd = dirRecs.reduce((a, r) => a + r.usd, 0);
-  const perHour = (usd: number) => `~${formatUsd(usd)}/h`;
-  const modelRow = h("div", { class: "row" },
-    h("span", {}, "Voice model"),
-    segmented("Voice model", GEMINI_MODELS.map(([id, label]) => [id, `${label} ${perHour(geminiHourly(id))}`] as [string, string]), s.ttsGeminiModel, (v) => save({ ttsGeminiModel: v })),
-  );
   const clearAudioBtn = h("button", {
     class: "btn",
     onclick: async () => {
@@ -178,7 +136,7 @@ export async function settingsView(root: HTMLElement) {
           h("div", { class: "row stack" },
             h("label", { for: "key" }, "Gemini API key"),
             keyInput,
-            h("p", { class: "muted small" }, "For answers, summaries and reading aloud. Create one at aistudio.google.com → Get API key (billing must be on for its project). The key stays on this phone and is never included in backups."),
+            h("p", { class: "muted small" }, "For answers and summaries. Create one at aistudio.google.com → Get API key (billing must be on for its project). The key stays on this phone and is never included in backups."),
           ),
           h("div", { class: "row" },
             h("span", {}, "Answers from"),
@@ -194,37 +152,13 @@ export async function settingsView(root: HTMLElement) {
       ),
 
       h("section", { class: "section" },
-        h("h2", { class: "label" }, "Read aloud"),
-        h("div", { class: "card list" },
-          h("div", { class: "row" },
-            h("span", {}, "Read aloud with"),
-            segmented("Read aloud with", [["gemini", "Gemini"], ["chatterbox", "Chatterbox"]], s.voiceEngine, (v) => save({ voiceEngine: v })),
-          ),
-          h("div", { class: "row" },
-            h("span", {}, "Reading style"),
-            segmented("Reading style", [["chirp", "Steady"], ["gemini", "Expressive +1¢/h"]], s.ttsEngine, (v) => save({ ttsEngine: v })),
-          ),
-          modelRow,
-          h("div", { class: "row" },
-            h("label", { for: "tts-voice" }, "Voice"),
-            h("div", { class: "voice-pick" }, voiceSelect, previewBtn),
-          ),
-          h("div", { class: "row" },
-            h("div", {}, h("div", {}, "This month"), h("div", { class: "muted small" }, `${hours.toFixed(1)} h read aloud · voice ${formatUsd(voiceUsd)}${dirRecs.length ? ` · directions ${formatUsd(dirUsd)}` : ""}`)),
-            h("div", { class: "strong" }, formatUsd(voiceUsd + dirUsd)),
-          ),
-        ),
-        h("p", { class: "muted small" }, "Steady: one calm narration throughout. Expressive: Gemini marks where the tone changes (hushed, tense, amused…), how strongly, and who is speaking; each character gets one voice for the whole book. Saved audio takes about 170 MB an hour (oldest is cleared past 1.5 GB)."),
-        h("div", { class: "button-row" }, clearAudioBtn),
-      ),
-
-      h("section", { class: "section" },
         h("h2", { class: "label" }, "Chatterbox"),
         h("div", { class: "card list" },
           h("div", { class: "row stack" }, h("label", { for: "desktop-url" }, "Desktop address"), deskUrl),
           h("div", { class: "row stack" }, h("label", { for: "desktop-code" }, "Desktop code"), deskCode),
         ),
-        h("p", { class: "muted small" }, "Your always-on computer makes a book’s whole audiobook, with a voice for every character, on rented RunPod GPUs: about $2–6 a book. Each book asks before it starts; you can listen while it’s still being made. Switch one book between Gemini and Chatterbox with the voices button while listening. The code is in the desktop’s config.json and stays on this phone."),
+        h("p", { class: "muted small" }, "Your always-on computer makes a book’s whole audiobook, with a voice for every character, on rented RunPod GPUs: about $2–6 a book. Each book asks before it starts; you can listen while it’s still being made. The code is in the desktop’s config.json and stays on this phone."),
+        h("div", { class: "button-row" }, clearAudioBtn),
       ),
 
       h("section", { class: "section" },
