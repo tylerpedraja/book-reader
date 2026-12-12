@@ -339,17 +339,19 @@ async function direct(id: string, list: number[], stop: () => boolean, onDone: (
   }
 }
 
-/* ---------- voices: Fish Audio designs three from a description; the picked one is copied for every line ---------- */
+/* ---------- voices: three from Fish Audio's library that fit each character's description (Gemini picks them from
+   the most used English voices); the picked one speaks every line. Library voices come from long, real recordings,
+   so they carry expression; a voice designed from a description (the fallback) copies one flat sample. ---------- */
 const FISH_KEY = env("FISH_API_KEY");
 const FISH_MODEL = env("FISH_MODEL", "s3-pro");
 const FISH_USD_PER_BYTE = FISH_MODEL === "s3-pro-free" ? 0 : 15 / 1e6;
-// what every voice says in its sample (Fish allows 150 characters): the same plain lines for everyone
+// what a designed voice says in its sample (Fish allows 150 characters)
 const SAMPLE_TEXT = "Well, I suppose we shall have to see what happens. Is anyone else coming with us this afternoon, or is it only us?";
 const voicesDir = (id: string) => path.join(dirOf(id), "voices");
 const slug = (name: string) => name.replace(/[^\w.-]+/g, "_").toLowerCase();
 const choicesDir = (id: string, name: string) => path.join(voicesDir(id), "choices", slug(name));
-const voiceFile = (id: string, name: string) => path.join(voicesDir(id), `${slug(name)}.wav`);
-interface Choices { files: string[]; picked: number }
+/** A character's choices: their samples (files, relative to DATA) and, for library voices, the Fish voice id of each ("" for a designed one). */
+interface Choices { files: string[]; ids?: string[]; picked: number }
 const choicesFile = (id: string) => path.join(voicesDir(id), "choices.json");
 
 async function fishFetch(url: string, init: RequestInit, what: string) {
@@ -365,10 +367,75 @@ async function fishFetch(url: string, init: RequestInit, what: string) {
     throw new Error(`Fish ${what}: ${r.status} ${msg}`);
   }
 }
-/** [count] voices designed from a description, saved as [dir]/<n>.wav after any already there. Files relative to DATA. */
+
+/** The library voices to choose from: the most used English ones with a sample, fetched once a week. */
+interface LibVoice { id: string; title: string; about: string; tags: string[]; sample: string }
+const POOL_FILE = path.join(DATA, "library.json");
+const POOL_PAGES = 15;
+const NOT_NATURAL = `You check a voice library for an audiobook. Give the ids of every voice that is NOT a plain, natural voice: one named after or imitating a real person (an actor, singer, politician, streamer, YouTuber; "Kevin Costner", "Siri" counts too), a known fictional character (cartoon, anime, game, film: "Pomni", "Mario"), a meme, or a novelty (screaming, singing, robotic, ASMR, a character impression). Judge by the title first, then the description. Reply with JSON only.`;
+async function libraryPool(): Promise<LibVoice[]> {
+  const saved = readJson<{ at: number; voices: LibVoice[] } | null>(POOL_FILE, null);
+  if (saved && Date.now() - saved.at < 7 * 864e5 && saved.voices.length) return saved.voices;
+  const voices: LibVoice[] = [];
+  for (let p = 1; p <= POOL_PAGES; p++) {
+    const r = await fishFetch(`https://api.fish.audio/model?page_size=100&page_number=${p}&language=en&sort_by=task_count`, {}, "library");
+    const j = (await r.json()) as { items?: { _id: string; title: string; description?: string; tags?: string[]; samples?: { audio?: string }[]; dmca_taken_down?: boolean; state?: string; type?: string }[] };
+    for (const m of j.items ?? []) {
+      const sample = m.samples?.find((x) => x.audio)?.audio;
+      if (!sample || m.dmca_taken_down || m.state !== "trained" || m.type !== "tts" || !m.description?.trim()) continue;
+      voices.push({ id: m._id, title: m.title.trim().slice(0, 40), about: m.description.trim().replace(/\s+/g, " ").slice(0, 220), tags: (m.tags ?? []).slice(0, 8), sample });
+    }
+  }
+  // celebrities, characters and novelties out (by title and description), a few hundred at a time
+  const drop = new Set<string>();
+  const cost = { usd: 0 };
+  for (let k = 0; k < voices.length; k += 400) {
+    const list = voices.slice(k, k + 400).map((v) => `${v.id} | ${v.title} | ${v.about.slice(0, 120)}`).join("\n");
+    const j = JSON.parse(await speechChat(cost)(NOT_NATURAL, list, 8000, { type: "object", required: ["ids"], properties: { ids: { type: "array", items: { type: "string" } } } })) as { ids?: string[] };
+    for (const x of j.ids ?? []) drop.add(x);
+  }
+  const kept = voices.filter((v) => !drop.has(v.id));
+  writeJson(POOL_FILE, { at: Date.now(), voices: kept });
+  log(`voice library: ${kept.length} natural voices of ${voices.length} (checking them cost $${cost.usd.toFixed(3)})`);
+  return kept;
+}
+const PICK_LIBRARY = `You cast an audiobook from a library of recorded voices. For each character, choose the voices from the library that best fit how they should sound: first their sex and age, then accent and where they're from, then pitch, texture and manner. Natural storytelling voices only: never a famous person or a known character (a celebrity, a cartoon, a game character), never screaming, singing, whispering ASMR, robotic or novelty voices. Children need young voices. Characters in the same book should sound clearly different from each other, so give them different voices where you can. Use only ids from the library; never one listed as excluded for that character. Best fit first. Reply with JSON only.`;
+const PICK_SCHEMA = { type: "object", required: ["picks"], properties: { picks: { type: "array", items: { type: "object", required: ["name", "ids"], properties: { name: { type: "string" }, ids: { type: "array", items: { type: "string" } } } } } } };
+/** [count] library voices for each of [people] (their voice descriptions), none they've been offered already. */
+async function pickLibrary(id: string, people: { name: string; voice: string; exclude: Set<string> }[], count: number) {
+  const pool = await libraryPool();
+  const sexOf = (t: string) => (/^\W*female\b/i.test(t) ? "female" : /^\W*male\b/i.test(t) ? "male" : "");
+  const sexes = new Set(people.map((p) => sexOf(p.voice)));
+  // only voices that could fit someone here (the library's tags say male or female)
+  const fits = pool.filter((v) => sexes.has("") || [...sexes].some((s) => v.tags.includes(s) || new RegExp(`\\b${s}\\b`, "i").test(v.about)));
+  const library = fits.map((v) => `${v.id} | ${v.title} | ${v.tags.join(", ")} | ${v.about}`).join("\n");
+  const who = people.map((p) => `- ${p.name}: ${p.voice}${p.exclude.size ? `\n  excluded: ${[...p.exclude].join(", ")}` : ""}`).join("\n");
+  const cost = { usd: 0 };
+  const reply = await speechChat(cost)(PICK_LIBRARY, `Choose ${count} voices for each character.\n\n<characters>\n${who}\n</characters>\n\n<library>\n${library}\n</library>`, 4000, PICK_SCHEMA);
+  updateBook(id, (b) => { b.speechUsd = (b.speechUsd ?? 0) + cost.usd; });
+  const byId = new Map(pool.map((v) => [v.id, v]));
+  const j = JSON.parse(reply) as { picks?: { name: string; ids: string[] }[] };
+  const out = new Map<string, LibVoice[]>();
+  for (const p of people) {
+    const ids = j.picks?.find((x) => x.name.trim().toLowerCase() === p.name.toLowerCase())?.ids ?? [];
+    out.set(p.name, [...new Set(ids)].map((v) => byId.get(v)).filter((v): v is LibVoice => !!v && !p.exclude.has(v.id)).slice(0, count));
+  }
+  return out;
+}
+/** A library voice's sample saved beside the character's other choices. Returns the file, relative to DATA. */
+async function saveSample(dir: string, v: LibVoice) {
+  fs.mkdirSync(dir, { recursive: true });
+  const n = fs.readdirSync(dir).filter((f) => /^\d+\.(wav|mp3)$/.test(f)).length + 1;
+  const r = await fetch(v.sample);
+  if (!r.ok) throw new Error(`sample of ${v.title}: ${r.status}`);
+  const f = path.join(dir, `${n}.mp3`);
+  fs.writeFileSync(f, Buffer.from(await r.arrayBuffer()));
+  return path.relative(DATA, f).replace(/\\/g, "/");
+}
+/** [count] voices designed from a description (the fallback), saved after any already there. Files relative to DATA. */
 async function designVoices(desc: string, dir: string, count = 3): Promise<string[]> {
   fs.mkdirSync(dir, { recursive: true });
-  const have = fs.readdirSync(dir).filter((f) => /^\d+\.wav$/.test(f)).length;
+  const have = fs.readdirSync(dir).filter((f) => /^\d+\.(wav|mp3)$/.test(f)).length;
   const r = await fishFetch("https://api.fish.audio/v1/voice-design", {
     method: "POST", headers: { "Content-Type": "application/json", model: "voice-design-1" },
     body: JSON.stringify({ instruction: `${desc.replace(/\.?\s*$/, "")}. Clean, close studio audiobook recording.`.slice(0, 2000), reference_text: SAMPLE_TEXT, language: "en", n: count, seed: crypto.randomInt(1, 2 ** 31 - 1) }),
@@ -387,41 +454,60 @@ function pickVoice(id: string, name: string, n: number) {
   const all = readJson<Record<string, Choices>>(choicesFile(id), {});
   const ch = all[name];
   if (!ch || !(n >= 0 && n < ch.files.length)) throw new Error("no such voice");
-  fs.mkdirSync(voicesDir(id), { recursive: true });
-  fs.copyFileSync(path.join(DATA, ch.files[n]), voiceFile(id, name));
   ch.picked = n;
   writeJson(choicesFile(id), all);
 }
-async function moreVoices(id: string, c: Character, count = 3) {
-  const files = await designVoices(c.voice, choicesDir(id, c.name), count);
+/** More choices for [people] ([count] each): library voices not offered to them yet (others' picks last), else designed ones. */
+async function addVoices(id: string, people: Character[], count = 3) {
+  if (!people.length) return;
   const all = readJson<Record<string, Choices>>(choicesFile(id), {});
-  const ch = all[c.name] ?? { files: [], picked: -1 };
-  ch.files.push(...files);
-  all[c.name] = ch;
-  writeJson(choicesFile(id), all);
-  updateBook(id, (b) => { b.voiceUsd = (b.voiceUsd ?? 0) + 0.01; });
-}
-/** A first voice for each of [people] (three offered, the first picked), a few at a time. */
-async function firstVoices(id: string, people: Character[]) {
-  const one = async (c: Character) => {
-    try {
-      await moreVoices(id, c);
-      const all = readJson<Record<string, Choices>>(choicesFile(id), {});
-      if ((all[c.name]?.picked ?? -1) < 0) pickVoice(id, c.name, 0);
-    } catch (e) { log(`first voice for ${c.name}:`, e instanceof Error ? e.message : e); if (e instanceof ServiceStopped) throw e; }
+  const picked = new Set(Object.values(all).map((v) => v.ids?.[v.picked]).filter((x): x is string => !!x));
+  let found = new Map<string, LibVoice[]>();
+  try {
+    found = await pickLibrary(id, people.map((c) => ({ name: c.name, voice: c.voice, exclude: new Set([...(all[c.name]?.ids ?? []), ...picked].filter(Boolean)) })), count);
+  } catch (e) { if (e instanceof ServiceStopped) throw e; log("library pick failed:", e instanceof Error ? e.message : e); }
+  const add = async (c: Character) => {
+    const files: string[] = [], ids: string[] = [];
+    for (const v of found.get(c.name) ?? []) {
+      try { files.push(await saveSample(choicesDir(id, c.name), v)); ids.push(v.id); } catch (e) { log(e instanceof Error ? e.message : e); }
+    }
+    if (!files.length) { files.push(...await designVoices(c.voice, choicesDir(id, c.name), count)); ids.push(...files.map(() => "")); updateBook(id, (b) => { b.voiceUsd = (b.voiceUsd ?? 0) + 0.01; }); }
+    const now = readJson<Record<string, Choices>>(choicesFile(id), {});
+    const ch = now[c.name] ?? { files: [], ids: [], picked: -1 };
+    ch.ids = [...(ch.ids ?? ch.files.map(() => "")), ...ids];
+    ch.files.push(...files);
+    if (ch.picked < 0) ch.picked = 0;
+    now[c.name] = ch;
+    writeJson(choicesFile(id), now);
   };
-  for (let k = 0; k < people.length; k += 4) await Promise.all(people.slice(k, k + 4).map(one));
+  for (let k = 0; k < people.length; k += 4) await Promise.all(people.slice(k, k + 4).map((c) => add(c).catch((e) => {
+    log(`voices for ${c.name}:`, e instanceof Error ? e.message : e); if (e instanceof ServiceStopped) throw e;
+  })));
 }
+const moreVoices = (id: string, c: Character, count = 3) => addVoices(id, [c], count);
+/** A first voice for each of [people] (three offered, the first picked): one casting for them all, so they differ. */
+const firstVoices = (id: string, people: Character[]) => addVoices(id, people);
 /** Whose voice reads a stretch: the speaker's; narration the narrator's (the first-person teller's, if the book has one). */
 function voiceName(b: Book, cast: Cast, s: Stretch) {
   if (s.speaker === "narrator") return b.narratorIs ?? NARRATOR;
   return who(cast, s.speaker)?.name ?? (b.narratorIs ?? NARRATOR);
 }
+/** The voice a character speaks in: a library voice's id, or a designed voice's sample. */
+type Voice = { id?: string; wav?: Buffer };
+function voiceOf(id: string, name: string): Voice | undefined {
+  const ch = readJson<Record<string, Choices>>(choicesFile(id), {})[name];
+  if (!ch || ch.picked < 0 || !ch.files[ch.picked]) return undefined;
+  const vid = ch.ids?.[ch.picked];
+  if (vid) return { id: vid };
+  const f = path.join(DATA, ch.files[ch.picked]);
+  return fs.existsSync(f) ? { wav: fs.readFileSync(f) } : undefined;
+}
 
-/** One stretch spoken in a voice (the voice's sample is sent along each time). WAV, 44.1 kHz mono. */
-async function say(text: string, voiceWav: Buffer | undefined) {
+/** One stretch spoken in a voice. WAV, 44.1 kHz mono. */
+async function say(text: string, voice: Voice | undefined) {
   const body: Record<string, unknown> = { text, format: "wav", sample_rate: 44100, normalize: true };
-  if (voiceWav) body.references = [{ audio: new Uint8Array(voiceWav), text: SAMPLE_TEXT }];
+  if (voice?.id) body.reference_id = voice.id;
+  else if (voice?.wav) body.references = [{ audio: new Uint8Array(voice.wav), text: SAMPLE_TEXT }];
   const r = await fishFetch("https://api.fish.audio/v1/tts", {
     method: "POST", headers: { "Content-Type": "application/msgpack", model: FISH_MODEL }, body: msgpack(body),
   }, "speech");
@@ -555,14 +641,15 @@ async function voice(id: string, list: number[], stop: () => boolean, onDone: (n
   const cast = readJson<Cast>(castFile(id), { people: [], aliases: {} });
   // anyone speaking here with no voice yet gets one first (three offered on the phone, the first used)
   const choices = readJson<Record<string, Choices>>(choicesFile(id), {});
-  const need = new Set(todo.flatMap((i) => dirs[i].map((s) => voiceName(b, cast, s))).filter((n) => !fs.existsSync(voiceFile(id, n))));
+  const need = new Set(todo.flatMap((i) => dirs[i].map((s) => voiceName(b, cast, s))));
   const people = [...need].map((n) => findCharacter(cast.people, n)).filter((c): c is Character => !!c && !choices[c.name]?.files.length);
   if (people.length) await firstVoices(id, people);
-  const refs = new Map<string, Buffer | undefined>();
-  const refOf = (name: string) => {
-    if (!refs.has(name)) { const f = voiceFile(id, name); refs.set(name, fs.existsSync(f) ? fs.readFileSync(f) : undefined); }
+  const refs = new Map<string, Voice | undefined>();
+  const refOf = (name: string): Voice | undefined => {
+    if (!refs.has(name)) refs.set(name, voiceOf(id, name));
     return refs.get(name) ?? (name !== NARRATOR && !b.narratorIs ? refOf(NARRATOR) : undefined);
   };
+
   setStage({ step: "voice", done: 0, total: todo.length, since: Date.now() });
   let next = 0, finished = 0;
   const work = async () => {
@@ -710,7 +797,7 @@ function serve() {
           const f = all[c.name]?.files[Number(parts[4])];
           if (!f || !fs.existsSync(path.join(DATA, f))) return json(res, 404, { error: "no such voice" }, cors);
           const data = fs.readFileSync(path.join(DATA, f));
-          res.writeHead(200, { ...cors, "content-type": "audio/wav", "content-length": String(data.length) });
+          res.writeHead(200, { ...cors, "content-type": f.endsWith(".mp3") ? "audio/mpeg" : "audio/wav", "content-length": String(data.length) });
           return res.end(data);
         }
         if (req.method === "POST" && parts[4] === "more") {
