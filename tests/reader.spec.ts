@@ -166,21 +166,32 @@ test("edge strips turn pages; Aa and Contents show when open", async ({ page }) 
   expect(errors).toEqual([]);
 });
 
-test("Links on the library opens free book and paper sites, and the header still fits", async ({ page }) => {
+test("a book being read for its characters shows a spinner and how far it has got on the library", async ({ page }) => {
+  const errors = watchErrors(page);
+  let release!: () => void;
+  const gate = new Promise<void>((ok) => { release = ok; });
+  let calls = 0;
+  await page.route("**/v1beta/interactions", async (route) => {
+    if (++calls > 1) await gate; // the first part answers, the rest wait
+    await route.fulfill({ contentType: "application/json", body: JSON.stringify({ status: "completed", output_text: JSON.stringify({ people: [] }) }) });
+  });
   await page.goto("/");
-  const btn = page.getByRole("button", { name: "Links" });
-  await btn.click();
-  const menu = page.getByRole("menu", { name: "Links" });
-  await expect(menu.getByRole("menuitem")).toHaveCount(6);
-  await expect(menu.getByRole("menuitem", { name: /Project Gutenberg/ })).toHaveAttribute("href", "https://www.gutenberg.org/");
-  await expect(menu.getByRole("menuitem", { name: /arXiv/ })).toHaveAttribute("target", "_blank");
-  const m = (await menu.boundingBox())!, w = page.viewportSize()!.width;
-  expect(m.x >= 0 && m.x + m.width <= w).toBe(true);
+  await page.evaluate(async () => {
+    await (await import("/src/db.ts")).saveSettings({ geminiKey: "AIza-test-key-000000000000000000" });
+    (await import("/src/people.ts")).setPeopleAuto(true);
+  });
+  await page.getByLabel("Choose EPUB files").setInputFiles(SAMPLE);
+  const status = page.locator(".tile .tile-status");
+  await expect(status).toHaveText(/^Characters [1-9]\d?%$/, { timeout: 20_000 });
+  await expect(status.locator(".spin")).toBeVisible();
   // the header's buttons stay on screen
+  const w = page.viewportSize()!.width;
   const gear = (await page.getByRole("link", { name: "Settings", exact: true }).boundingBox())!;
   expect(gear.x + gear.width <= w).toBe(true);
-  await btn.click();
-  await expect(menu).toBeHidden();
+  await expect(page.getByRole("button", { name: "Links" })).toHaveCount(0);
+  release();
+  await expect(status).toBeHidden({ timeout: 20_000 });
+  expect(errors).toEqual([]);
 });
 
 test("library search filters by title and author", async ({ page }) => {

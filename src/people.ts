@@ -152,6 +152,12 @@ const running = new Map<string, Promise<void>>();
 const stoppedBy = new Map<string, string>(); // book -> why reading it for characters last stopped
 /** Why reading the book for characters stopped short (no credit, offline…), to show instead of silence. */
 export const peopleStopped = (bookId: string) => stoppedBy.get(bookId);
+const progress = new Map<string, number>(); // book -> share of its parts read so far, while reading
+/** How far reading a book for its characters has got (0–1), while it's going on. */
+export const peopleProgress = (bookId: string) => progress.get(bookId);
+/** "progress" events, with the book's id, whenever that changes. */
+export const peopleEvents = new EventTarget();
+const told = (bookId: string) => peopleEvents.dispatchEvent(new CustomEvent("progress", { detail: bookId }));
 let auto = !(navigator as { webdriver?: boolean }).webdriver; // tests turn it on themselves
 /** Tests: read books for their characters by themselves (off under test automation, so other tests make no calls). */
 export function setPeopleAuto(on: boolean) { auto = on; }
@@ -174,6 +180,10 @@ export function discoverPeople(book: BookRec, chapters: ChapterRec[], onProgress
         }
       };
       let done = 0;
+      const total = chapters.reduce((n, c) => n + (have.get(c.index)?.parts.length ?? partEnds(c.text).length), 0) || 1;
+      let partsDone = 0;
+      const step = () => { progress.set(book.id, Math.min(1, partsDone / total)); told(book.id); };
+      step();
       for (const c of chapters) {
         const old = have.get(c.index);
         // read: a chapter not read yet, or one with parts whose reply was garbled (only those are read again)
@@ -191,17 +201,19 @@ export function discoverPeople(book: BookRec, chapters: ChapterRec[], onProgress
               part = people ? { end, people } : { end, people: [], failed: true };
             }
             parts.push(part);
+            partsDone++;
+            step();
             remember({ bookId: book.id, index: c.index, parts: [part], createdAt: 0 });
             from = end;
           }
           const rec: PeopleRec = { bookId: book.id, index: c.index, parts, createdAt: Date.now() };
           await d.put("people", rec);
           have.set(c.index, rec);
-        } else remember(old);
+        } else { remember(old); partsDone += old.parts.length; step(); }
         onProgress?.(++done, chapters.length);
       }
     })().then(() => { stoppedBy.delete(book.id); }, (e) => { stoppedBy.set(book.id, (e as Error).message || String(e)); throw e; })
-      .finally(() => running.delete(book.id));
+      .finally(() => { running.delete(book.id); progress.delete(book.id); told(book.id); });
     running.set(book.id, p);
   }
   return p;

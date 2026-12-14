@@ -1,6 +1,6 @@
 import { coverBlob, db, deleteBook, getSettings, type BookRec } from "../db";
 import { getChapters, importEpub } from "../epub";
-import { discoverPeople, peopleAuto } from "../people";
+import { discoverPeople, peopleAuto, peopleEvents, peopleProgress, peopleStopped } from "../people";
 import { formatUsd, totals } from "../cost";
 import { cover, h, hideToast, icon, timeAgo, toast } from "../ui";
 
@@ -9,6 +9,27 @@ function progressLabel(b: BookRec) {
   if (b.percent === undefined) return "Not started";
   if (b.percent >= 0.995 || b.finished) return "Finished";
   return `${Math.round(b.percent * 100)}%`;
+}
+
+/** While a book is being read for its characters: a spinner and how far it has got. Kept current. */
+function readingStatus(bookId: string) {
+  const el = h("div", { class: "tile-status muted small", hidden: true });
+  const paint = () => {
+    const p = peopleProgress(bookId), stopped = peopleStopped(bookId);
+    el.hidden = p === undefined && !stopped;
+    if (p !== undefined) el.replaceChildren(h("span", { class: "spin", "aria-hidden": "true" }), `Characters ${Math.floor(p * 100)}%`);
+    else if (stopped) el.replaceChildren("Characters paused");
+    el.title = stopped && p === undefined ? `Reading for characters stopped: ${stopped}. Opening the book tries again.` : "Reading the book for its characters";
+  };
+  let gone = 0; // a tile no longer on the page stops listening after a few updates
+  const on = (e: Event) => {
+    if (!el.isConnected) { if (++gone > 3) peopleEvents.removeEventListener("progress", on); return; }
+    gone = 0;
+    if ((e as CustomEvent<string>).detail === bookId) paint();
+  };
+  peopleEvents.addEventListener("progress", on);
+  paint();
+  return el;
 }
 
 export async function libraryView(root: HTMLElement) {
@@ -108,35 +129,6 @@ export async function libraryView(root: HTMLElement) {
     };
   }
 
-  // free, legal places to find EPUBs and papers
-  const LINKS: [string, string, string][] = [
-    ["Project Gutenberg", "https://www.gutenberg.org/", "70,000+ free public-domain books"],
-    ["Standard Ebooks", "https://standardebooks.org/", "Carefully made public-domain EPUBs"],
-    ["arXiv", "https://arxiv.org/", "Open research papers"],
-    ["Unpaywall", "https://unpaywall.org/", "Finds free, legal copies of papers"],
-    ["OpenAlex", "https://openalex.org/", "Open index of research papers"],
-    ["Directory of Open Access Books", "https://www.doabooks.org/", "Peer-reviewed open-access books"],
-  ];
-  function linksMenu(anchor: HTMLElement) {
-    closeMenu?.();
-    const menu = h("div", { class: "menu links-menu", role: "menu", "aria-label": "Links" },
-      ...LINKS.map(([name, href, about]) => h("a", { class: "menu-item link-item", role: "menuitem", href, target: "_blank", rel: "noopener", onclick: () => closeMenu?.() },
-        h("span", { class: "link-name" }, name), h("span", { class: "muted small" }, about))),
-    );
-    const r = anchor.getBoundingClientRect();
-    menu.style.top = `${r.bottom + 4}px`;
-    document.body.append(menu);
-    // under the button, kept on screen
-    menu.style.left = `${Math.max(8, Math.min(r.right - menu.offsetWidth, window.innerWidth - menu.offsetWidth - 8))}px`;
-    anchor.setAttribute("aria-expanded", "true");
-    const away = (e: Event) => { if (!menu.contains(e.target as Node) && e.target !== anchor && !anchor.contains(e.target as Node)) closeMenu?.(); };
-    setTimeout(() => document.addEventListener("pointerdown", away, true));
-    window.addEventListener("hashchange", () => closeMenu?.(), { once: true });
-    closeMenu = () => { menu.remove(); anchor.setAttribute("aria-expanded", "false"); document.removeEventListener("pointerdown", away, true); closeMenu = null; };
-  }
-  const linksBtn: HTMLElement = h("button", { class: "chip-link", "aria-haspopup": "menu", "aria-expanded": "false",
-    onclick: () => (linksBtn.getAttribute("aria-expanded") === "true" ? closeMenu?.() : linksMenu(linksBtn)) }, "Links");
-
   const tile = (b: BookRec) => {
     const more: HTMLElement = h("button", {
       class: "icon-btn small-btn",
@@ -154,6 +146,7 @@ export async function libraryView(root: HTMLElement) {
         h("span", { class: "muted small" }, progressLabel(b)),
         more,
       ),
+      readingStatus(b.id),
     );
   };
 
@@ -163,7 +156,6 @@ export async function libraryView(root: HTMLElement) {
         h("h1", { class: "serif" }, "Library"),
         h("div", { class: "head-actions" },
           h("a", { class: "chip-link", href: "#/spending" }, icon("coin", 16), formatUsd(t.month), h("span", { class: "chip-long" }, " this month")),
-          linksBtn,
           addButton,
           h("a", { class: "icon-btn outlined", href: "#/settings", "aria-label": "Settings" }, icon("gear")),
         ),
