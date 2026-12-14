@@ -156,6 +156,7 @@ export async function readerView(root: HTMLElement, bookId: string) {
   const scrim = h("div", { class: "scrim", onclick: closePanels });
   const aaBtn = h("button", { class: "icon-btn serif aa", "aria-label": "Text size and theme", "aria-expanded": "false", onclick: () => togglePopover("aa") }, "Aa");
   const tocBtn = h("button", { class: "icon-btn", "aria-label": "Contents", "aria-expanded": "false", onclick: () => togglePopover("toc") }, icon("list"));
+  const soundBtn = h("button", { class: `icon-btn sound-btn${settings.ambience !== "off" ? " on" : ""}`, "aria-label": "Background sound", "aria-expanded": "false", onclick: () => togglePopover("sound") }, icon("volume"));
   const findBtn = h("button", { class: "icon-btn", "aria-label": "Find in books", onclick: () => (search.isOpen() ? search.close() : search.open()) }, icon("search"));
 
   shell.append(
@@ -163,6 +164,7 @@ export async function readerView(root: HTMLElement, bookId: string) {
       h("a", { class: "icon-btn", href: "#/", "aria-label": "Back to library" }, icon("back", 22)),
       titleEl,
       aaBtn,
+      soundBtn,
       findBtn,
       tocBtn,
     ),
@@ -578,14 +580,45 @@ export async function readerView(root: HTMLElement, bookId: string) {
     popover.hidden = true;
     aaBtn.setAttribute("aria-expanded", "false");
     tocBtn.setAttribute("aria-expanded", "false");
+    soundBtn.setAttribute("aria-expanded", "false");
   }
 
-  function togglePopover(kind: "aa" | "toc") {
+  function togglePopover(kind: "aa" | "toc" | "sound") {
     if (!popover.hidden && popover.dataset.kind === kind) return closePopover();
     popover.dataset.kind = kind;
     aaBtn.setAttribute("aria-expanded", String(kind === "aa"));
     tocBtn.setAttribute("aria-expanded", String(kind === "toc"));
-    if (kind === "aa") {
+    soundBtn.setAttribute("aria-expanded", String(kind === "sound"));
+    if (kind === "sound") {
+      popover.replaceChildren(
+        h("div", { class: "pop-sound" },
+          h("span", { class: "pop-title" }, "Background sound"),
+          h("div", { class: "sound-picks", role: "group", "aria-label": "Background sound" },
+            AMBIENCES.map(([v, label]) =>
+              h("button", {
+                class: "sound-pick",
+                "aria-pressed": String(settings.ambience === v),
+                onclick: async (e: Event) => {
+                  settings.ambience = v;
+                  const group = (e.currentTarget as HTMLElement).parentElement!;
+                  group.querySelectorAll("button").forEach((b) => b.setAttribute("aria-pressed", String(b === e.currentTarget)));
+                  playAmbience(v, settings.ambienceVolume);
+                  soundBtn.classList.toggle("on", v !== "off");
+                  await saveSettings({ ambience: v });
+                },
+              }, label)),
+          ),
+          h("label", { class: "sound-volume" },
+            icon("volume", 18),
+            h("input", {
+              type: "range", min: 0, max: 100, value: Math.round(settings.ambienceVolume * 100), "aria-label": "Sound volume",
+              oninput: (e: Event) => { settings.ambienceVolume = Number((e.target as HTMLInputElement).value) / 100; setAmbienceVolume(settings.ambienceVolume); },
+              onchange: () => void saveSettings({ ambienceVolume: settings.ambienceVolume }),
+            }),
+          ),
+        )
+      );
+    } else if (kind === "aa") {
       const setSize = async (delta: number) => {
         const s = await getSettings();
         const size = Math.min(180, Math.max(70, s.fontSize + delta));
@@ -640,31 +673,6 @@ export async function readerView(root: HTMLElement, bookId: string) {
               await saveSettings({ uniformStyle: settings.uniformStyle });
             },
           }, h("span")),
-        ),
-        h("div", { class: "pop-sound" },
-          h("span", {}, "Sound"),
-          h("div", { class: "sound-picks", role: "group", "aria-label": "Background sound" },
-            AMBIENCES.map(([v, label]) =>
-              h("button", {
-                class: "sound-pick",
-                "aria-pressed": String(settings.ambience === v),
-                onclick: async (e: Event) => {
-                  settings.ambience = v;
-                  const group = (e.currentTarget as HTMLElement).parentElement!;
-                  group.querySelectorAll("button").forEach((b) => b.setAttribute("aria-pressed", String(b === e.currentTarget)));
-                  playAmbience(v, settings.ambienceVolume);
-                  await saveSettings({ ambience: v });
-                },
-              }, label)),
-          ),
-          h("label", { class: "sound-volume" },
-            icon("volume", 18),
-            h("input", {
-              type: "range", min: 0, max: 100, value: Math.round(settings.ambienceVolume * 100), "aria-label": "Sound volume",
-              oninput: (e: Event) => { settings.ambienceVolume = Number((e.target as HTMLInputElement).value) / 100; setAmbienceVolume(settings.ambienceVolume); },
-              onchange: () => void saveSettings({ ambienceVolume: settings.ambienceVolume }),
-            }),
-          ),
         ),
       );
     } else {

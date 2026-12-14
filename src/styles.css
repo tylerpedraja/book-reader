@@ -239,7 +239,9 @@ a { color: var(--accent); }
 .popover[hidden], .sel-bar[hidden], .chat-sel-bar[hidden] { display: none; }
 .pop-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .pop-note { margin-top: -4px; }
-.pop-sound { display: flex; flex-direction: column; gap: 8px; }
+.pop-sound { display: flex; flex-direction: column; gap: 10px; }
+.pop-title { font-weight: 600; }
+.sound-btn.on .icon { color: var(--accent); }
 .sound-picks { display: flex; flex-wrap: wrap; gap: 6px; }
 .sound-pick { min-height: 36px; padding: 0 12px; border-radius: 18px; border: 1px solid var(--line); background: var(--bg); color: var(--text); font-size: 14px; }
 .sound-pick[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); font-weight: 600; }

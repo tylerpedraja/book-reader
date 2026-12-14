@@ -145,7 +145,7 @@ test("settings and spending screens render", async ({ page }) => {
   expect(errors).toEqual([]);
 });
 
-test("Aa picks a background sound and its volume, kept for next time", async ({ page }) => {
+test("the sound button picks a background sound and its volume, kept for next time", async ({ page }) => {
   const errors = watchErrors(page);
   // a stand-in for the browser's sound, which the test browser lacks: counts what's started
   await page.addInitScript(() => {
@@ -165,7 +165,10 @@ test("Aa picks a background sound and its volume, kept for next time", async ({ 
   });
   await addSample(page);
   await openBook(page);
+  // not in Aa: a menu of its own
   await page.getByRole("button", { name: "Text size and theme" }).click();
+  await expect(page.getByRole("group", { name: "Background sound" })).toHaveCount(0);
+  await page.getByRole("button", { name: "Background sound" }).click();
   const picks = page.getByRole("group", { name: "Background sound" });
   await expect(picks.getByRole("button")).toHaveText(["Off", "Rain", "Fire", "Beach", "Wind", "Hum"]);
   await expect(picks.getByRole("button", { name: "Off" })).toHaveAttribute("aria-pressed", "true");
@@ -178,7 +181,7 @@ test("Aa picks a background sound and its volume, kept for next time", async ({ 
   await page.screenshot({ path: "test-results/sound-panel.png" });
   // kept: after a reload, the same sound and volume
   await page.reload();
-  await page.getByRole("button", { name: "Text size and theme" }).click();
+  await page.getByRole("button", { name: "Background sound" }).click();
   await expect(page.getByRole("group", { name: "Background sound" }).getByRole("button", { name: "Beach" })).toHaveAttribute("aria-pressed", "true");
   await expect(page.getByRole("slider", { name: "Sound volume" })).toHaveValue("30");
   expect(errors).toEqual([]);
