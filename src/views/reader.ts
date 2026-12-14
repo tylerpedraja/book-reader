@@ -460,10 +460,16 @@ export async function readerView(root: HTMLElement, bookId: string) {
 
   /* ---------- selection: ask about a passage ---------- */
   // Selection tint, drawn over the page in the app (not inside the book, whose styling could shift it).
-  function drawSelection(rects: DOMRect[], frame: HTMLElement | null) {
+  function drawSelection(rects: DOMRect[], frame: HTMLElement | null, lens?: DOMRect) {
     selLayer.replaceChildren();
+    selLayer.style.clipPath = "";
     if (!frame || !rects.length) return;
     const f = frame.getBoundingClientRect(), st = stage.getBoundingClientRect();
+    // the magnifier is inside the page, under this layer: cut its shape out so the selection doesn't cover it
+    if (lens) {
+      const x = f.left + lens.left - st.left, y = f.top + lens.top - st.top, w = lens.width, hh = lens.height, r = hh / 2;
+      selLayer.style.clipPath = `path(evenodd, "M-9999 -9999H99999V99999H-9999Z M${x + r} ${y}H${x + w - r}A${r} ${r} 0 0 1 ${x + w - r} ${y + hh}H${x + r}A${r} ${r} 0 0 1 ${x + r} ${y}Z")`;
+    }
     for (const r of rects) {
       const box = document.createElement("div");
       box.style.cssText = `left:${f.left + r.left - st.left}px;top:${f.top + r.top - st.top}px;width:${r.width}px;height:${r.height}px`;
@@ -565,7 +571,7 @@ export async function readerView(root: HTMLElement, bookId: string) {
   // Touch screens: our own press-and-hold selection (no iPhone Copy/Look Up menu).
   onEveryPage((contents) =>
     installTouchSelect(contents.document, {
-      draw: (rects) => drawSelection(rects, contents.window.frameElement as HTMLElement | null),
+      draw: (rects, lens) => drawSelection(rects, contents.window.frameElement as HTMLElement | null, lens),
       onSelect: (text, clear, rect) => showSelBar(text, clear, rect, contents.window.frameElement as HTMLElement | null),
       onClear: () => { selBar.hidden = true; },
       onStart: haptic,

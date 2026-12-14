@@ -500,9 +500,15 @@ test("a magnifier shows the words under the finger while selecting; phrases have
   expect(lb.x).toBeGreaterThanOrEqual(0);
   expect(lb.x + lb.width).toBeLessThanOrEqual(page.viewportSize()!.width);
   await expect(lens).toContainText("Maren");
+  // down the paragraph: the selection drawn over the page leaves the lens clear, and is whole again once the finger lifts
+  await fire("pointermove", await at("sealed"));
+  const selLayer = page.locator(".sel-layer").first();
+  expect(await selLayer.evaluate((e) => getComputedStyle(e).clipPath)).toMatch(/path/);
   await page.screenshot({ path: test.info().outputPath("lens.png") });
   await fire("pointerup", b);
   await expect(lens).toHaveCount(0);
+  expect(await selLayer.evaluate((e) => getComputedStyle(e).clipPath)).toBe("none");
+  await expect(selLayer.locator("div").first()).toBeAttached();
   await expect(page.locator(".sel-bar")).toBeVisible();
 
   // a phrase is looked up whole, found from its plural too

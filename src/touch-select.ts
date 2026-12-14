@@ -93,7 +93,7 @@ function makeLens(doc: Document) {
   lens.append(inner);
   doc.documentElement.append(lens);
   return {
-    show(x: number, y: number, rects: DOMRect[]) {
+    show(x: number, y: number, rects: DOMRect[]): DOMRect {
       // the part of the page that's on screen, in this page's own coordinates (a page turn moves it)
       const frame = win.frameElement?.getBoundingClientRect();
       const viewL = frame ? -frame.left : 0, viewR = viewL + (frame ? win.parent.innerWidth : win.innerWidth);
@@ -111,6 +111,7 @@ function makeLens(doc: Document) {
         m.style.cssText = `position:absolute;left:${b.left}px;top:${b.top}px;width:${b.width}px;height:${b.height}px;background:rgba(0,122,255,.25);border-radius:2px;`;
         return m;
       }));
+      return lens.getBoundingClientRect();
     },
     remove() { lens.remove(); },
   };
@@ -124,7 +125,7 @@ export function installTouchSelect(doc: Document, opts: {
   /** Selecting across pages: hold the finger at a page edge to turn the page. */
   edge?: { at(clientX: number): -1 | 0 | 1; turn(dir: -1 | 1): boolean };
   /** Draws the selection (outside the book page, so the book's own styling can't shift it). */
-  draw: (rects: DOMRect[]) => void;
+  draw: (rects: DOMRect[], lens?: DOMRect) => void;
   /** Called the moment a hold becomes a selection (for a haptic tap). */
   onStart?: () => void;
   /** Only this part of the page (which still scrolls normally); otherwise the whole page. */
@@ -170,10 +171,11 @@ export function installTouchSelect(doc: Document, opts: {
   let fingerX = 0, fingerY = 0;
   const paint = () => {
     const rects = range ? Array.from(range.getClientRects()).filter((b) => b.width >= 1) : [];
-    opts.draw(rects);
+    let at: DOMRect | undefined;
     if (selecting && !opts.root) {
-      try { lens ??= makeLens(doc); lens.show(fingerX, fingerY, rects); } catch { /* no lens: selecting still works */ }
+      try { lens ??= makeLens(doc); at = lens.show(fingerX, fingerY, rects); } catch { /* no lens: selecting still works */ }
     }
+    opts.draw(rects, at); // the selection drawn over the page leaves the lens clear
   };
   const dropLens = () => { lens?.remove(); lens = null; };
   const clear = () => {
@@ -260,9 +262,9 @@ export function installTouchSelect(doc: Document, opts: {
     clearTimeout(timer);
     clearTimeout(dwell);
     dwellDir = 0;
-    dropLens();
-    if (!selecting) return;
+    if (!selecting) return dropLens();
     selecting = false;
+    if (lens) { dropLens(); paint(); } // the selection drawn whole again, no lens cut out of it
     justSelected = Date.now();
     // keep the flag until this touch's touchend has been seen by the swipe handler
     win.setTimeout(() => delete doc.documentElement.dataset.selecting, 50);
