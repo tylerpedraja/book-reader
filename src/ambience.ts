@@ -42,12 +42,12 @@ function filter(ctx: BaseAudioContext, type: BiquadFilterType, freq: number, q =
 }
 function gain(ctx: BaseAudioContext, v: number) { const g = ctx.createGain(); g.gain.value = v; return g; }
 /** A short burst of noise through a band: a drop, a crackle. */
-function burst(ctx: BaseAudioContext, buf: AudioBuffer, to: AudioNode, t: number, freq: number, q: number, level: number, decay: number) {
+function burst(ctx: BaseAudioContext, buf: AudioBuffer, to: AudioNode, t: number, freq: number, q: number, level: number, decay: number, attack = 0.002) {
   const s = ctx.createBufferSource(); s.buffer = buf;
   const f = filter(ctx, "bandpass", freq, q);
   const g = ctx.createGain();
   g.gain.setValueAtTime(0, t);
-  g.gain.linearRampToValueAtTime(level, t + 0.002);
+  g.gain.linearRampToValueAtTime(level, t + attack);
   g.gain.exponentialRampToValueAtTime(0.0001, t + decay);
   s.connect(f).connect(g).connect(to);
   s.start(t, Math.random() * (buf.duration - 0.5), decay + 0.05);
@@ -68,18 +68,43 @@ function build(ctx: BaseAudioContext, kind: Exclude<Ambience, "off">, out: Audio
   }
   if (kind === "fire") {
     const white = noise(ctx, "white"), brown = noise(ctx, "brown");
-    // the low roar of burning, swelling a little, then crackles and the odd pop
-    const roar = gain(ctx, 0.9);
-    const sway = ctx.createOscillator(); sway.frequency.value = 0.13;
-    const swayAmt = gain(ctx, 0.25); sway.connect(swayAmt).connect(roar.gain); sway.start(); sources.push(sway);
-    const lp = filter(ctx, "lowpass", 600);
+    // mostly crackle: wood snapping in little clusters of clicks, the odd louder pop, a faint hiss,
+    // and only a quiet, low bed of burning under it (a loud, swaying roar read as wind, not fire)
+    const bed = gain(ctx, 0.22);
+    const lp = filter(ctx, "lowpass", 220);
     sources.push(loop(ctx, brown, lp));
-    lp.connect(roar).connect(out);
-    const crackle = gain(ctx, 1); crackle.connect(out);
+    lp.connect(bed).connect(out);
+    const hiss = gain(ctx, 0.015);
+    const hp = filter(ctx, "highpass", 4000);
+    sources.push(loop(ctx, white, hp));
+    hp.connect(hiss).connect(out);
+    // clicks are sharp: a compressor takes the tops off the loudest so they can be heard without spiking
+    const crackle = gain(ctx, 10);
+    const squash = ctx.createDynamicsCompressor();
+    squash.threshold.value = -24; squash.knee.value = 6; squash.ratio.value = 12; squash.attack.value = 0.0005; squash.release.value = 0.05;
+    crackle.connect(squash).connect(out);
+    let next = 0;
     return { stop, schedule: (from, to) => {
-      for (let t = from + rand(0, 0.1); t < to; t += Math.random() < 0.15 ? rand(0.01, 0.04) : rand(0.06, 0.35)) {
-        if (Math.random() < 0.08) burst(ctx, white, crackle, t, rand(300, 900), 1.5, rand(0.25, 0.5), rand(0.04, 0.09)); // a pop
-        else burst(ctx, white, crackle, t, rand(2500, 7000), rand(2, 6), rand(0.08, 0.35), rand(0.004, 0.015)); // a crackle
+      if (next < from) next = from;
+      while (next < to) {
+        const t = next;
+        // the bed and hiss drift a little, as the fire does
+        bed.gain.setTargetAtTime(rand(0.14, 0.3), t, 0.6);
+        hiss.gain.setTargetAtTime(rand(0.006, 0.025), t, 0.2);
+        if (Math.random() < 0.06) {
+          // a pop: a knot of sap bursting, lower and longer, with sparks after it
+          burst(ctx, white, crackle, t, rand(500, 1400), rand(3, 6), rand(0.5, 0.9), rand(0.03, 0.07), 0.0005);
+        }
+        // a cluster of tiny clicks, the first the loudest
+        const n = Math.random() < 0.5 ? 1 + Math.floor(rand(0, 3)) : 3 + Math.floor(rand(0, 8));
+        let c = t, level = rand(0.25, 0.9);
+        for (let k = 0; k < n; k++) {
+          burst(ctx, white, crackle, c, rand(1500, 9000), rand(0.8, 3), level, rand(0.002, 0.009), 0.0004);
+          c += rand(0.003, 0.03);
+          level *= rand(0.55, 0.95);
+        }
+        // the next one: mostly soon, now and then a quiet moment
+        next = c + (Math.random() < 0.85 ? -Math.log(1 - Math.random()) * 0.12 : rand(0.4, 1.2));
       }
     } };
   }
@@ -130,7 +155,7 @@ function build(ctx: BaseAudioContext, kind: Exclude<Ambience, "off">, out: Audio
 }
 
 /** How loud each one is made, so they come out about equally loud (measured by rendering each and comparing). */
-// (rms above 200 Hz, 12 s each, before these: rain .124, fire .115, waves .068, wind .060, hum .125)
+// (rms above 200 Hz, 12 s each, before these: rain .124, waves .068, wind .060, hum .125; fire is sharp clicks, so set by its peak, 1.33)
 export const LEVEL: Record<Exclude<Ambience, "off">, number> = { rain: 0.65, fire: 0.7, waves: 1.17, wind: 1.33, hum: 0.64 };
 
 /** Render a few seconds of one (for checking levels in tests); returns the samples. */
