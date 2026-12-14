@@ -351,8 +351,7 @@ a { color: var(--accent); }
 /* ---------- opened-out (600px+): two pages, chat drawer from the right ---------- */
 @media (min-width: 600px) {
   .viewer { left: 24px; right: 24px; }
-  .bar.bottom { padding-right: calc(var(--safe-right) + 64px); }
-  .ask-btn { display: none; }
+  .bar.bottom { padding-right: calc(var(--safe-right) + 84px); }
   .scrim { display: none; }
   .chat {
     left: auto; top: 0; width: min(400px, 60vw); border-radius: 20px 0 0 20px; flex-direction: row;
@@ -363,12 +362,8 @@ a { color: var(--accent); }
   .chat-handle span { width: 5px; height: 48px; }
   .chat-inner { min-width: 0; padding-left: 0; padding-right: 14px; padding-top: 6px; }
   .chat-close .icon { transform: rotate(0); }
-  .ask-tab {
-    display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; position: absolute;
-    right: 0; bottom: 96px; width: 44px; height: 72px; z-index: 35; touch-action: none; /* low, so the page-turn edge above it stays free */
-    border: none; border-radius: 14px 0 0 14px; background: var(--accent); color: var(--accent-ink); box-shadow: -2px 0 10px var(--shadow);
-  }
-  .chat-open .ask-tab, .search-open .ask-tab { display: none; }
+  /* Ask sits in the bottom bar here too (a tab on the page's edge ran into the text) */
+  .chat-open .ask-btn, .search-open .ask-btn { display: none; }
   .turn-edge { width: 34px; }
   .edge-zone { display: block; position: absolute; right: 0; top: 60px; bottom: 60px; width: 18px; z-index: 34; touch-action: none; }
   .sel-bar { bottom: calc(var(--safe-bottom) + 80px); }
