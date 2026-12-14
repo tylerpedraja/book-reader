@@ -805,6 +805,8 @@ test("quick prompts: summarize the page or the chapter; quote part of an answer"
   // hold on a word of the answer: our own bar, not the iPhone's; quote it in a follow-up
   const answer = page.locator(".msg.assistant .msg-text").last();
   await expect(answer).toContainText("lighthouse");
+  // the reply has finished (its cost shows) and the bubble is drawn for good
+  await expect(page.locator(".msg.assistant").last().locator(".msg-meta")).toBeVisible({ timeout: 20_000 });
   await answer.scrollIntoViewIfNeeded();
   await page.waitForTimeout(400); // the list has finished scrolling to it
   const at = await answer.evaluate((el) => {

@@ -682,7 +682,18 @@ export async function readerView(root: HTMLElement, bookId: string) {
   if (pending) jumpTo({ bookId, chapterIndex: pending.chapterIndex, n: pending.n }, pending.term).catch(console.warn);
 
   /* ---------- keep the page fitted ---------- */
-  const ro = new ResizeObserver(() => { (rendition as unknown as { resize(): void }).resize(); refit(); });
+  // only a real change of size: the watcher also calls once when it starts, and showing the kept place
+  // again then undid a page turned in that moment (a quick tap back landed on the page just left)
+  let stageSize = "";
+  const ro = new ResizeObserver(([e]) => {
+    const size = `${Math.round(e.contentRect.width)}x${Math.round(e.contentRect.height)}`;
+    const first = !stageSize;
+    if (size === stageSize) return;
+    stageSize = size;
+    if (first) return;
+    (rendition as unknown as { resize(): void }).resize();
+    refit();
+  });
   ro.observe(stage);
 
   /* ---------- coming back to the app ---------- */
