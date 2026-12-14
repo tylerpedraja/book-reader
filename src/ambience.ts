@@ -156,6 +156,8 @@ function build(ctx: BaseAudioContext, kind: Exclude<Ambience, "off">, out: Audio
 
 /** How loud each one is made, so they come out about equally loud (measured by rendering each and comparing). */
 // (rms above 200 Hz, 12 s each, before these: rain .124, waves .068, wind .060, hum .125; fire is sharp clicks, so set by its peak, 1.33)
+/** The recordings, at -24 LUFS, against those. */
+const REC_LEVEL = 1;
 export const LEVEL: Record<Exclude<Ambience, "off">, number> = { rain: 0.65, fire: 0.7, waves: 1.17, wind: 1.33, hum: 0.64 };
 
 /** Render a few seconds of one (for checking levels in tests); returns the samples. */
@@ -164,6 +166,53 @@ export async function render(kind: Exclude<Ambience, "off">, seconds = 8) {
   const b = build(ctx, kind, ctx.destination);
   b.schedule?.(0, seconds);
   return (await ctx.startRendering()).getChannelData(0);
+}
+
+/* ---------- real recordings ---------- */
+
+/** Recordings in the public domain (CC0, from Freesound: public/sounds/CREDITS.md), each brought to the same loudness.
+ *  Hum has none: it stays made from noise. */
+const RECORDED: Partial<Record<Ambience, string>> = {
+  rain: "sounds/rain.mp3", fire: "sounds/fire.mp3", waves: "sounds/waves.mp3", wind: "sounds/wind.mp3",
+};
+const loaded = new Map<string, Promise<AudioBuffer>>();
+
+/** A recording made to loop without a seam: its last seconds faded into its first (and the coder's silence cut). */
+function loopable(ctx: BaseAudioContext, buf: AudioBuffer) {
+  const sr = buf.sampleRate, cut = Math.floor(0.06 * sr);
+  const len = buf.length - 2 * cut, fade = Math.min(Math.floor(3 * sr), len >> 2);
+  const out = ctx.createBuffer(buf.numberOfChannels, len - fade, sr);
+  for (let ch = 0; ch < buf.numberOfChannels; ch++) {
+    const src = buf.getChannelData(ch).subarray(cut, cut + len), d = out.getChannelData(ch);
+    d.set(src.subarray(fade, len), 0); // from after the fade to the end...
+    for (let i = 0; i < fade; i++) { // ...then the end fading out while the start fades in
+      const a = (i / fade) * Math.PI / 2;
+      d[len - 2 * fade + i] = src[len - fade + i] * Math.cos(a) + src[i] * Math.sin(a);
+    }
+  }
+  return out;
+}
+
+/** Play a recording on a loop; made from noise instead while it can't be had (offline before it was ever heard). */
+function recorded(ctx: AudioContext, kind: Exclude<Ambience, "off">, url: string, out: AudioNode): Built {
+  let src: AudioBufferSourceNode | undefined, made: Built | undefined, stopped = false;
+  const full = new URL(url, document.baseURI).href;
+  let p = loaded.get(full);
+  if (!p) {
+    p = fetch(full).then((r) => { if (!r.ok) throw new Error(`${r.status}`); return r.arrayBuffer(); })
+      .then((b) => ctx.decodeAudioData(b)).then((b) => loopable(ctx, b));
+    loaded.set(full, p);
+    p.catch(() => loaded.delete(full));
+  }
+  p.then((buf) => {
+    if (stopped) return;
+    src = ctx.createBufferSource(); src.buffer = buf; src.loop = true;
+    src.connect(out); src.start();
+  }, () => { if (!stopped) made = build(ctx, kind, out); });
+  return {
+    stop: () => { stopped = true; try { src?.stop(); } catch { /* */ } made?.stop(); },
+    schedule: (from, to) => made?.schedule?.(from, to),
+  };
 }
 
 /* ---------- the one that's playing ---------- */
@@ -194,9 +243,10 @@ export function playAmbience(kind: Ambience, volume: number) {
   setAmbienceVolume(volume);
   const level = c.createGain();
   level.gain.setValueAtTime(0, c.currentTime);
-  level.gain.linearRampToValueAtTime(LEVEL[kind], c.currentTime + 1.5); // fade in
+  const url = RECORDED[kind];
+  level.gain.linearRampToValueAtTime(url ? REC_LEVEL : LEVEL[kind], c.currentTime + 1.5); // fade in
   level.connect(master!);
-  const built = build(c, kind, level);
+  const built = url ? recorded(c, kind, url, level) : build(c, kind, level);
   let until = c.currentTime;
   const tick = () => { const to = c.currentTime + 1; if (built.schedule && to > until) { built.schedule(Math.max(until, c.currentTime), to); until = to; } };
   tick();

@@ -159,7 +159,8 @@ test("the sound button picks a background sound and its volume, kept for next ti
       createGain() { return node(); }
       createBiquadFilter() { return node(); }
       createOscillator() { return node({ start() { w.started.push("osc"); }, stop() {} }); }
-      createBuffer(_c: number, n: number) { return { duration: n / 8000, getChannelData: () => new Float32Array(n) }; }
+      createBuffer(c: number, n: number) { return { duration: n / 8000, length: n, sampleRate: 8000, numberOfChannels: c, getChannelData: () => new Float32Array(n) }; }
+      decodeAudioData() { return Promise.resolve(this.createBuffer(2, 8000 * 20)); }
       createBufferSource() { return node({ buffer: null, loop: false, loopStart: 0, loopEnd: 0, start() { w.started.push("noise"); }, stop() {} }); }
     };
   });
@@ -172,7 +173,9 @@ test("the sound button picks a background sound and its volume, kept for next ti
   const picks = page.getByRole("group", { name: "Background sound" });
   await expect(picks.getByRole("button")).toHaveText(["Off", "Rain", "Fire", "Beach", "Wind", "Hum"]);
   await expect(picks.getByRole("button", { name: "Off" })).toHaveAttribute("aria-pressed", "true");
+  const recording = page.waitForResponse((r) => r.url().endsWith("/sounds/waves.mp3"));
   await picks.getByRole("button", { name: "Beach" }).click();
+  expect((await recording).status()).toBe(200); // a real recording, not one made from noise
   await expect(picks.getByRole("button", { name: "Beach" })).toHaveAttribute("aria-pressed", "true");
   await expect.poll(() => page.evaluate(() => (window as unknown as { started: string[] }).started.length)).toBeGreaterThan(0);
   const vol = page.getByRole("slider", { name: "Sound volume" });
