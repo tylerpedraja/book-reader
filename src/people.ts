@@ -225,7 +225,7 @@ export const portraitsFresh = (p: Portraits | undefined, at: PeopleAt) => !!p &&
 
 /** A short portrait of everyone met so far, written in one go from the notes up to here (and only those, so nothing
  *  later can show): who they are in the story, not a list of what they did. Kept, and written again as the reader
- *  gets further. Done when the book opens, so a name tapped shows at once. */
+ *  gets further. Written when asked for (Who’s this or the list), not ahead, so it costs nothing until then. */
 export function writePortraits(book: BookRec, at: PeopleAt): Promise<Portraits> {
   const k = `${book.id}|${at.parts}`;
   let p = writing.get(k);

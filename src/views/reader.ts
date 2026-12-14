@@ -1,6 +1,6 @@
 import ePub, { type Rendition } from "epubjs";
 import { bookBytes, coverBlob, db, getSettings, saveSettings, type BookRec, type PeopleRec } from "../db";
-import { discoverPeople, loadPeople, peopleAt, peopleAuto, portraitsFresh, portraitsKept, writePortraits } from "../people";
+import { discoverPeople, loadPeople, peopleAt, peopleAuto } from "../people";
 import { openPeople } from "./people";
 import { formatUsd, totals } from "../cost";
 import { log } from "../log";
@@ -105,15 +105,8 @@ export async function readerView(root: HTMLElement, bookId: string) {
   const shell = h("div", { class: `reader${startImmersive ? " immersive" : ""}` });
   /* ---------- characters: read for as you go (from the start), shown only up to where you are ---------- */
   let peopleRecs = new Map<number, PeopleRec>();
-  // who each one is so far, written ahead (once the book's been read for characters up to here), so a tapped name shows at once
-  const freshenPortraits = async () => {
-    if (!peopleAuto() || !settings.geminiKey) return;
-    if (chapters.some((c) => c.index <= pos.chapterIndex && !peopleRecs.has(c.index))) return;
-    const at = peopleAt(chapters, peopleRecs, pos);
-    if (!at.people.length || portraitsFresh(await portraitsKept(bookId, at), at)) return;
-    await writePortraits(bookRec, at).catch((e) => log("warn", "character portraits:", e));
-  };
-  const reloadPeople = async () => { peopleRecs = await loadPeople(bookId); void freshenPortraits(); };
+  // who each one is so far is written only when asked for (Who's this, or the character list), not ahead
+  const reloadPeople = async () => { peopleRecs = await loadPeople(bookId); };
   void reloadPeople();
   if (peopleAuto() && settings.geminiKey)
     void discoverPeople(bookRec, chapters, () => void reloadPeople()).catch((e) => log("warn", "characters:", e));
