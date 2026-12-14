@@ -145,6 +145,45 @@ test("settings and spending screens render", async ({ page }) => {
   expect(errors).toEqual([]);
 });
 
+test("Aa picks a background sound and its volume, kept for next time", async ({ page }) => {
+  const errors = watchErrors(page);
+  // a stand-in for the browser's sound, which the test browser lacks: counts what's started
+  await page.addInitScript(() => {
+    const w = window as unknown as { started: string[]; AudioContext: unknown };
+    w.started = [];
+    const param = () => ({ value: 0, setValueAtTime() {}, linearRampToValueAtTime() {}, exponentialRampToValueAtTime() {}, setTargetAtTime() {}, cancelScheduledValues() {} });
+    const node = (extra = {}) => ({ connect: (n: unknown) => n, disconnect() {}, gain: param(), frequency: param(), Q: param(), type: "", ...extra });
+    w.AudioContext = class {
+      sampleRate = 8000; currentTime = 0; destination = node();
+      resume() { return Promise.resolve(); }
+      createGain() { return node(); }
+      createBiquadFilter() { return node(); }
+      createOscillator() { return node({ start() { w.started.push("osc"); }, stop() {} }); }
+      createBuffer(_c: number, n: number) { return { duration: n / 8000, getChannelData: () => new Float32Array(n) }; }
+      createBufferSource() { return node({ buffer: null, loop: false, loopStart: 0, loopEnd: 0, start() { w.started.push("noise"); }, stop() {} }); }
+    };
+  });
+  await addSample(page);
+  await openBook(page);
+  await page.getByRole("button", { name: "Text size and theme" }).click();
+  const picks = page.getByRole("group", { name: "Background sound" });
+  await expect(picks.getByRole("button")).toHaveText(["Off", "Rain", "Fire", "Beach", "Wind", "Hum"]);
+  await expect(picks.getByRole("button", { name: "Off" })).toHaveAttribute("aria-pressed", "true");
+  await picks.getByRole("button", { name: "Beach" }).click();
+  await expect(picks.getByRole("button", { name: "Beach" })).toHaveAttribute("aria-pressed", "true");
+  await expect.poll(() => page.evaluate(() => (window as unknown as { started: string[] }).started.length)).toBeGreaterThan(0);
+  const vol = page.getByRole("slider", { name: "Sound volume" });
+  await vol.fill("30");
+  await vol.dispatchEvent("change");
+  await page.screenshot({ path: "test-results/sound-panel.png" });
+  // kept: after a reload, the same sound and volume
+  await page.reload();
+  await page.getByRole("button", { name: "Text size and theme" }).click();
+  await expect(page.getByRole("group", { name: "Background sound" }).getByRole("button", { name: "Beach" })).toHaveAttribute("aria-pressed", "true");
+  await expect(page.getByRole("slider", { name: "Sound volume" })).toHaveValue("30");
+  expect(errors).toEqual([]);
+});
+
 test("edge strips turn pages; Aa and Contents show when open", async ({ page }) => {
   const errors = watchErrors(page);
   await addSample(page);

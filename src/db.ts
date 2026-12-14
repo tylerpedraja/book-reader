@@ -148,6 +148,8 @@ export interface Settings {
   fontSize: number;      // percent
   pageLayout: "auto" | "single" | "double"; // Auto: two pages when the screen is wide enough
   uniformStyle: boolean; // override each book's fonts, sizes and spacing so all books look alike
+  ambience: "off" | "rain" | "fire" | "waves" | "wind" | "hum"; // background sound while reading
+  ambienceVolume: number; // 0–1
   lastBackup?: number;
 }
 
@@ -159,6 +161,8 @@ export const DEFAULT_SETTINGS: Settings = {
   fontSize: 100,
   uniformStyle: true,
   pageLayout: "auto",
+  ambience: "off",
+  ambienceVolume: 0.5,
 };
 
 let cached: Settings | null = null;

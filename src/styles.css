@@ -239,6 +239,12 @@ a { color: var(--accent); }
 .popover[hidden], .sel-bar[hidden], .chat-sel-bar[hidden] { display: none; }
 .pop-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .pop-note { margin-top: -4px; }
+.pop-sound { display: flex; flex-direction: column; gap: 8px; }
+.sound-picks { display: flex; flex-wrap: wrap; gap: 6px; }
+.sound-pick { min-height: 36px; padding: 0 12px; border-radius: 18px; border: 1px solid var(--line); background: var(--bg); color: var(--text); font-size: 14px; }
+.sound-pick[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); font-weight: 600; }
+.sound-volume { display: flex; align-items: center; gap: 10px; color: var(--muted); }
+.sound-volume input { flex: 1; accent-color: var(--accent); min-height: 32px; }
 .theme-dot { width: 52px; height: 44px; border-radius: 22px; font-family: var(--serif); border: 1px solid var(--line); }
 .theme-paper { background: #FBF8F3; color: #1F1B16; }
 .theme-white { background: #FFFFFF; color: #1F1B16; }

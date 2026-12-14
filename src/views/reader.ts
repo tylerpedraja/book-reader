@@ -10,6 +10,7 @@ import { createChat } from "./chat";
 import { createSearchPanel } from "./search-panel";
 import { flash, locate, openPeek } from "./peek";
 import { bestQuote } from "../cite";
+import { AMBIENCES, playAmbience, resumeAmbience, setAmbienceVolume, stopAmbience } from "../ambience";
 import { takePendingJump, setPendingJump, type Hit } from "../search";
 import { sanitizeBookDoc } from "../sanitize";
 import { installTouchSelect } from "../touch-select";
@@ -640,6 +641,31 @@ export async function readerView(root: HTMLElement, bookId: string) {
             },
           }, h("span")),
         ),
+        h("div", { class: "pop-sound" },
+          h("span", {}, "Sound"),
+          h("div", { class: "sound-picks", role: "group", "aria-label": "Background sound" },
+            AMBIENCES.map(([v, label]) =>
+              h("button", {
+                class: "sound-pick",
+                "aria-pressed": String(settings.ambience === v),
+                onclick: async (e: Event) => {
+                  settings.ambience = v;
+                  const group = (e.currentTarget as HTMLElement).parentElement!;
+                  group.querySelectorAll("button").forEach((b) => b.setAttribute("aria-pressed", String(b === e.currentTarget)));
+                  playAmbience(v, settings.ambienceVolume);
+                  await saveSettings({ ambience: v });
+                },
+              }, label)),
+          ),
+          h("label", { class: "sound-volume" },
+            icon("volume", 18),
+            h("input", {
+              type: "range", min: 0, max: 100, value: Math.round(settings.ambienceVolume * 100), "aria-label": "Sound volume",
+              oninput: (e: Event) => { settings.ambienceVolume = Number((e.target as HTMLInputElement).value) / 100; setAmbienceVolume(settings.ambienceVolume); },
+              onchange: () => void saveSettings({ ambienceVolume: settings.ambienceVolume }),
+            }),
+          ),
+        ),
       );
     } else {
       popover.replaceChildren(
@@ -734,10 +760,18 @@ export async function readerView(root: HTMLElement, bookId: string) {
   const onPageShow = (e: PageTransitionEvent) => { if (e.persisted || pageIsBlank()) void redraw(); };
   document.addEventListener("visibilitychange", onVisibility);
   window.addEventListener("pageshow", onPageShow);
+  // the sound chosen last time, from the first touch here (browsers start sound only from one), and on coming back
+  const startSound = () => { if (settings.ambience !== "off") playAmbience(settings.ambience, settings.ambienceVolume); };
+  shell.addEventListener("pointerdown", startSound, { once: true, capture: true });
+  rendition.hooks.content.register((c: { document: Document }) => c.document.addEventListener("pointerdown", startSound, { once: true }));
+  const onSoundBack = () => { if (document.visibilityState === "visible") resumeAmbience(); };
+  document.addEventListener("visibilitychange", onSoundBack);
 
   return () => {
     document.removeEventListener("visibilitychange", onVisibility);
     window.removeEventListener("pageshow", onPageShow);
+    document.removeEventListener("visibilitychange", onSoundBack);
+    stopAmbience();
     window.removeEventListener("keydown", onKey);
     stopHinge();
     ro.disconnect();
