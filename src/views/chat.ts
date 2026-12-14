@@ -6,6 +6,7 @@ import { ANSWER_MODELS, formatUsd, isAnswerModel, modelLabel, totals, type Answe
 import { h, icon, toast } from "../ui";
 import { installTouchSelect } from "../touch-select";
 import { haptic } from "../haptic";
+import { claimBefore } from "../cite";
 
 /** A chapter's own title, short enough for a button. */
 function shortTitle(t?: string) {
@@ -53,7 +54,7 @@ export async function createChat(opts: {
   getPageText?: () => string | undefined;
   onOpenChange: (open: boolean) => void;
   /** Open the place a cited passage came from. */
-  onCite?: (source: Src) => void;
+  onCite?: (source: Src, claim: string) => void;
 }): Promise<ChatPanel> {
   const { book, chapters } = opts;
   const d = await db();
@@ -135,7 +136,7 @@ export async function createChat(opts: {
     body.addEventListener("click", (e) => {
       const b = (e.target as Element).closest<HTMLElement>(".cite");
       const src = b && rec.sources?.find((s) => s.id === Number(b.dataset.src));
-      if (src) opts.onCite?.(src);
+      if (src) opts.onCite?.(src, claimBefore(b));
     });
     return h("div", { class: "msg assistant" },
       body,

@@ -103,6 +103,38 @@ test("ask a question and see its cost", async ({ page }) => {
   expect(errors).toEqual([]);
 });
 
+test("a cite marks the sentence the answer rests on, not the start of its passage", async ({ page }) => {
+  const errors = watchErrors(page);
+  await page.goto("/#/settings");
+  await page.locator("#key").fill("AIza-test-key-000000000000000000");
+  await page.getByRole("button", { name: "Save", exact: true }).first().click();
+  let target = "";
+  await page.route("**/v1beta/interactions", async (route) => {
+    const body = JSON.stringify(route.request().postDataJSON());
+    // a later sentence of a passage, said in other words, cited to that passage
+    const passages = [...body.matchAll(/<passage id=\\"(\d+)\\"[^>]*>\\n([\s\S]*?)\\n<\/passage>/g)]
+      .map((m) => ({ id: m[1], sents: (JSON.parse(`"${m[2]}"`) as string).replace(/\s+/g, " ").match(/[^.!?]+[.!?]+["”’]*/g) ?? [] }));
+    const p = passages.find((x) => x.sents.length >= 4);
+    let text = "Nothing to cite.";
+    if (p) {
+      target = p.sents[3].trim();
+      text = `It says that ${target.replace(/[.!?”"]+$/, "").split(" ").slice(1).reverse().join(" ")} [${p.id}].`;
+    }
+    await route.fulfill({ contentType: "application/json", body: JSON.stringify({ status: "completed", output_text: text }) });
+  });
+  await addSample(page);
+  await openBook(page);
+  await page.locator(".ask-btn, .ask-tab").filter({ visible: true }).first().click();
+  await page.locator("#chat-q").fill("What happened with the letter and the debt and Crane?");
+  await page.getByRole("button", { name: "Send" }).click();
+  const answer = page.locator(".msg.assistant").last();
+  await answer.locator(".cite").first().click();
+  await expect(page.locator(".peek")).toHaveAttribute("data-found", /\w/, { timeout: 10_000 });
+  const found = (await page.locator(".peek").getAttribute("data-found"))!.replace(/\s+/g, " ").trim();
+  expect(found).toBe(target);
+  expect(errors).toEqual([]);
+});
+
 test("settings and spending screens render", async ({ page }) => {
   const errors = watchErrors(page);
   for (const route of ["/#/settings", "/#/spending"]) {

@@ -5,20 +5,96 @@ import type { Hit } from "../search";
 import { h, icon } from "../ui";
 import { styleBook } from "../book-look";
 
-/** CFI of the n-th place `term` appears in a chapter (falls back to the last one found). */
-export async function locate(book: Book, chapterIndex: number, n: number, term: string) {
+const BLOCK = /^(p|div|li|h[1-6]|blockquote|br|td|th|tr|dd|dt|pre|section|article|figcaption|header|footer|hr|table|ul|ol)$/i;
+/** One character as it is compared: case, curly quotes, dashes and odd spaces don't matter. */
+function fold(c: string) {
+  if (/\s/.test(c)) return " ";
+  if (/[\u00AD\u200B-\u200D\uFEFF]/.test(c)) return "";
+  if (/[‘’‚‛′]/.test(c)) return "'";
+  if (/[“”„″]/.test(c)) return '"';
+  if (/[–—―]/.test(c)) return "-";
+  const l = c.toLowerCase();
+  return l.length === 1 ? l : c;
+}
+const foldAll = (s: string) => [...s].map(fold).join("").replace(/ +/g, " ").trim();
+
+/** A chapter's text as one folded string, with where each character came from. */
+function textMap(doc: Document) {
+  let text = "";
+  const at: [Text, number][] = [];
+  let gap = false;
+  const walk = doc.createTreeWalker(doc.body ?? doc.documentElement, 1 | 4); // elements and text
+  for (let n = walk.nextNode(); n; n = walk.nextNode()) {
+    if (n.nodeType === 1) {
+      if (/^(script|style|head)$/i.test((n as Element).localName)) { gap = true; continue; }
+      if (BLOCK.test((n as Element).localName)) gap = true;
+      continue;
+    }
+    if ((n.parentNode as Element | null)?.closest?.("script,style")) continue;
+    const t = n as Text, v = t.data;
+    if (gap && text && !text.endsWith(" ")) { text += " "; at.push(at[at.length - 1]); }
+    gap = false;
+    for (let i = 0; i < v.length; i++) {
+      const c = fold(v[i]);
+      if (!c || (c === " " && (!text || text.endsWith(" ")))) continue;
+      text += c;
+      at.push([t, i]);
+    }
+  }
+  return { text, at };
+}
+
+function allIndexes(hay: string, needle: string) {
+  const out: number[] = [];
+  if (!needle) return out;
+  for (let i = hay.indexOf(needle); i >= 0; i = hay.indexOf(needle, i + 1)) out.push(i);
+  return out;
+}
+
+/**
+ * CFI of the n-th place `term` appears in a chapter, matched across italics, line breaks and curly quotes.
+ * With `near`, the place closest after where `near` appears is used instead (a cited passage's start).
+ */
+export async function locate(book: Book, chapterIndex: number, n: number, term: string, near?: string) {
   const section = book.spine.get(chapterIndex) as unknown as {
-    href: string; load(l: unknown): Promise<unknown>; find(q: string): { cfi: string }[];
+    href: string; document?: Document; load(l: unknown): Promise<unknown>;
+    find(q: string): { cfi: string }[]; cfiFromRange(r: Range): string;
   };
   try {
     await section.load(book.load.bind(book));
+    const doc = section.document;
+    if (doc) {
+      const { text, at } = textMap(doc);
+      const words = foldAll(term).split(" ");
+      // the whole phrase, then its start, its end, then just a few words
+      const tries = [words, words.slice(0, 8), words.slice(-8), words.slice(0, 4)].map((w) => w.join(" ")).filter((w, i, a) => w && a.indexOf(w) === i);
+      for (const needle of tries) {
+        const hits = allIndexes(text, needle);
+        if (!hits.length) continue;
+        let i = hits[Math.min(n, hits.length - 1)];
+        const anchors = near ? allIndexes(text, foldAll(near)) : [];
+        if (anchors.length) {
+          // the first match at or after a start of the passage; the nearest one to it
+          let bestD = Infinity;
+          for (const h of hits) for (const a of anchors) {
+            const d = h >= a ? h - a : (a - h) * 4;
+            if (d < bestD) { bestD = d; i = h; }
+          }
+        }
+        const [sn, so] = at[i], [en, eo] = at[i + needle.length - 1];
+        const range = doc.createRange();
+        range.setStart(sn, so);
+        range.setEnd(en, eo + 1);
+        return { cfi: section.cfiFromRange(range), href: section.href, text: range.toString() };
+      }
+    }
+    // a page this can't read: the old way, word for word within one run of text
     let found = section.find(term);
-    // a long phrase can straddle italics or a line break in the page; try its first words
     if (!found.length) found = section.find(term.split(" ").slice(0, 3).join(" "));
-    return { cfi: found[Math.min(n, found.length - 1)]?.cfi, href: section.href };
+    return { cfi: found[Math.min(n, found.length - 1)]?.cfi, href: section.href, text: undefined };
   } catch (e) {
     console.warn("find failed", e);
-    return { cfi: undefined, href: section.href };
+    return { cfi: undefined, href: section.href, text: undefined };
   }
 }
 
@@ -40,6 +116,7 @@ export async function openPeek(opts: {
   uniform: boolean;
   sameBook: boolean;
   kind?: "Search result" | "Source";
+  near?: string; // where a cited passage starts, to pick the right copy of a repeated sentence
   onReadHere: (cfi: string | undefined) => void; // move your real place here
   onClose: () => void;
 }) {
@@ -96,7 +173,8 @@ export async function openPeek(opts: {
   prevBtn.addEventListener("click", () => rendition.prev());
   nextBtn.addEventListener("click", () => rendition.next());
 
-  const { cfi, href } = await locate(book, opts.hit.chapterIndex, opts.hit.n, opts.term);
+  const { cfi, href, text } = await locate(book, opts.hit.chapterIndex, opts.hit.n, opts.term, opts.near);
+  if (text) el.dataset.found = text;
   await rendition.display(cfi ?? href);
   if (cfi) flash(rendition, cfi);
   return { close };

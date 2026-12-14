@@ -9,6 +9,7 @@ import { ensureSummaries, type Position } from "../ai";
 import { createChat } from "./chat";
 import { createSearchPanel } from "./search-panel";
 import { flash, locate, openPeek } from "./peek";
+import { bestQuote } from "../cite";
 import { takePendingJump, setPendingJump, type Hit } from "../search";
 import { sanitizeBookDoc } from "../sanitize";
 import { installTouchSelect } from "../touch-select";
@@ -138,11 +139,12 @@ export async function readerView(root: HTMLElement, bookId: string) {
     },
     onOpenChange: (open) => { shell.classList.toggle("chat-open", open); if (open) search.close(); },
     // A cited passage opens where it is in the book, in the same temporary view as search results.
-    onCite: (src) => {
-      const firstPara = src.text.split(/\n\n+/)[0].replace(/\s+/g, " ").trim();
-      const term = firstPara.split(" ").slice(0, 6).join(" ");
+    onCite: (src, claim) => {
+      // mark the sentence of the passage the claim rests on, found near where the passage starts
+      const term = bestQuote(src.text, claim);
+      const near = src.text.replace(/\s+/g, " ").trim().split(" ").slice(0, 8).join(" ");
       chat.close();
-      peekAt({ bookId, bookTitle: bookRec.title, chapterIndex: src.chapterIndex, chapterTitle: src.chapterTitle, chapterOrder: 0, n: 0, before: "", match: term, after: "", ahead: false }, term, "Source");
+      peekAt({ bookId, bookTitle: bookRec.title, chapterIndex: src.chapterIndex, chapterTitle: src.chapterTitle, chapterOrder: 0, n: 0, before: "", match: term, after: "", ahead: false }, term, "Source", near);
     },
   });
 
@@ -663,7 +665,7 @@ export async function readerView(root: HTMLElement, bookId: string) {
   }
 
   // Tapping a Find result opens a temporary copy of the book there; your place stays put.
-  async function peekAt(hit: Hit, term: string, kind?: "Search result" | "Source") {
+  async function peekAt(hit: Hit, term: string, kind?: "Search result" | "Source", near?: string) {
     shell.classList.add("peeking");
     await openPeek({
       host: shell,
@@ -674,6 +676,7 @@ export async function readerView(root: HTMLElement, bookId: string) {
       uniform: (await getSettings()).uniformStyle,
       sameBook: hit.bookId === bookId,
       kind,
+      near,
       onReadHere: (cfi) => jumpTo(hit, term, hit.bookId === bookId ? cfi : undefined),
       onClose: () => shell.classList.remove("peeking"),
     }).catch((e) => { console.error("peek failed", e); shell.classList.remove("peeking"); });
