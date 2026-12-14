@@ -470,6 +470,47 @@ test("hold one word: its dictionary meaning shows at once, above the buttons", a
   await expect(page.locator("#toast")).toContainText("Add your Gemini key");
 });
 
+test("a magnifier shows the words under the finger while selecting; phrases have meanings too", async ({ page }, info) => {
+  test.skip(info.project.name !== "iphone", "touch screens");
+  await addSample(page);
+  await openBook(page);
+  const iframe = page.locator(".viewer iframe").first();
+  const at = (word: string) => iframe.evaluate((f: HTMLIFrameElement, word) => {
+    const doc = f.contentDocument!;
+    const p = Array.from(doc.querySelectorAll("p")).find((x) => x.textContent!.startsWith("Maren Holt"))!;
+    const t = p.firstChild as Text, i = t.data.indexOf(word) + 1;
+    const r = doc.createRange(); r.setStart(t, i); r.setEnd(t, i + 1); const b = r.getBoundingClientRect();
+    return { x: b.left + b.width / 2, y: b.top + b.height / 2 };
+  }, word);
+  const fire = (type: string, pt: { x: number; y: number }) => iframe.evaluate((f: HTMLIFrameElement, [type, x, y]) => {
+    const doc = f.contentDocument!;
+    (doc.elementFromPoint(x as number, y as number) ?? doc.body).dispatchEvent(new PointerEvent(type as string, { pointerType: "touch", pointerId: 7, clientX: x as number, clientY: y as number, bubbles: true, cancelable: true }));
+  }, [type, pt.x, pt.y] as const);
+  const a = await at("Maren"), b = await at("Holt");
+  await fire("pointerdown", a);
+  await page.waitForTimeout(700);
+  const lens = page.frameLocator(".viewer iframe").first().locator(".sel-lens");
+  await expect(lens).toHaveCount(1);
+  await fire("pointermove", b);
+  // the lens sits clear of the finger (above it, or below on the first line), on the page, showing its words
+  const lb = (await lens.boundingBox())!, fb = (await iframe.boundingBox())!;
+  const fy = fb.y + b.y;
+  expect(lb.y + lb.height < fy - 10 || lb.y > fy + 10).toBe(true);
+  expect(lb.y).toBeGreaterThanOrEqual(fb.y);
+  expect(lb.x).toBeGreaterThanOrEqual(0);
+  expect(lb.x + lb.width).toBeLessThanOrEqual(page.viewportSize()!.width);
+  await expect(lens).toContainText("Maren");
+  await page.screenshot({ path: test.info().outputPath("lens.png") });
+  await fire("pointerup", b);
+  await expect(lens).toHaveCount(0);
+  await expect(page.locator(".sel-bar")).toBeVisible();
+
+  // a phrase is looked up whole, found from its plural too
+  const e = await page.evaluate(async () => (await import("/src/dictionary.ts" as string)).lookup("Mason jars"));
+  expect(e?.word).toBe("mason jar");
+  expect(e?.senses[0].def).toMatch(/jar/);
+});
+
 test("hold at the page edge to select across pages; prompts follow the selection", async ({ page }, info) => {
   test.skip(info.project.name !== "iphone", "touch screens");
   await page.goto("/#/settings");

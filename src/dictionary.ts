@@ -9,6 +9,8 @@ export type Entry = { word: string; ipa?: string; senses: Sense[] };
 type Raw = { p?: string; s: [string, string][] };
 const POS: Record<string, string> = { n: "noun", v: "verb", a: "adjective", r: "adverb" };
 const BASE = `${import.meta.env.BASE_URL}dict/`;
+/** Matches VERSION in scripts/make-dictionary.mjs: a new one fetches the files again (the service worker keeps old ones). */
+const DICT_VERSION = 3;
 const shards = new Map<string, Promise<Record<string, Raw>>>();
 
 function shardOf(w: string) { return (w.slice(0, 2).replace(/[^a-z]/g, "_") || "_").padEnd(2, "_"); }
@@ -16,7 +18,7 @@ function shardOf(w: string) { return (w.slice(0, 2).replace(/[^a-z]/g, "_") || "
 function shard(key: string) {
   let p = shards.get(key);
   if (!p) {
-    p = fetch(`${BASE}${key}.json`).then((r) => (r.ok ? r.json() : {})).catch(() => ({}));
+    p = fetch(`${BASE}${key}.json?v=${DICT_VERSION}`).then((r) => (r.ok ? r.json() : {})).catch(() => ({}));
     shards.set(key, p);
     // a failed fetch (offline, first time) may succeed later
     p.then((d) => { if (!Object.keys(d).length) shards.delete(key); });
@@ -44,6 +46,14 @@ function candidates(w: string): string[] {
   return out;
 }
 
+/** The selection as a word or short phrase to look up ("mason jar"), or null when it isn't one. */
+export function phrase(text: string): string | null {
+  const words = text.trim().replace(/[’]/g, "'").split(/\s+/).map(oneWord);
+  if (!words.length || words.length > 5 || words.some((w) => !w)) return null;
+  const t = words.join(" ");
+  return t.length > 60 ? null : t;
+}
+
 /** The selection as one word to look up, or null when it isn't one word. */
 export function oneWord(text: string): string | null {
   const t = text.trim().replace(/[’]/g, "'").replace(/^[^\p{L}]+|[^\p{L}']+$/gu, "").replace(/'$/, "");
@@ -52,9 +62,14 @@ export function oneWord(text: string): string | null {
 }
 
 export async function lookup(text: string): Promise<Entry | null> {
-  const w = oneWord(text)?.toLowerCase();
+  const w = phrase(text)?.toLowerCase();
   if (!w) return null;
-  for (const c of candidates(w)) {
+  // a phrase: as written, then its last word's other forms ("mason jars" → "mason jar"), with hyphens or spaces
+  const words = w.split(" ");
+  const last = words.pop()!;
+  const forms = candidates(last).map((l) => [...words, l].join(" "));
+  const all = [...new Set(forms.flatMap((x) => [x, x.replace(/-/g, " "), x.replace(/ /g, "-")]))];
+  for (const c of all) {
     const d = await shard(shardOf(c));
     const e = d[c];
     if (e?.s.length) return { word: c, ipa: e.p, senses: e.s.map(([p, def]) => ({ pos: POS[p] ?? p, def })) };
@@ -65,7 +80,7 @@ export async function lookup(text: string): Promise<Entry | null> {
 /** Fetch every part of the dictionary once, quietly, so it works offline from then on. */
 export async function prefetchDictionary() {
   try {
-    if (localStorage.getItem("dict-ready") === "2") return;
+    if (localStorage.getItem("dict-ready") === String(DICT_VERSION)) return;
     const v = await fetch(`${BASE}version.json`).then((r) => r.json());
     for (const key of v.shards as string[]) { await shard(key); await new Promise((r) => setTimeout(r, 40)); }
     localStorage.setItem("dict-ready", String(v.v));

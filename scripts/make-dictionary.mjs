@@ -6,7 +6,7 @@ import path from "node:path";
 import { createRequire } from "node:module";
 import { dictionary as cmu } from "cmu-pronouncing-dictionary";
 
-const VERSION = 2; // bump when the format below changes
+const VERSION = 3; // bump when the format below changes (and DICT_VERSION in src/dictionary.ts)
 const OUT = path.resolve("public", "dict");
 const stamp = path.join(OUT, "version.json");
 if (fs.existsSync(stamp) && JSON.parse(fs.readFileSync(stamp, "utf8")).v === VERSION) process.exit(0);
@@ -58,8 +58,7 @@ for (const [name, tag] of POS) {
   for (const line of fs.readFileSync(path.join(WN, `index.${name}`), "utf8").split("\n")) {
     if (!line || line.startsWith("  ")) continue;
     const f = line.split(" ");
-    const word = f[0];
-    if (word.includes("_")) continue; // one word at a time is what gets looked up
+    const word = f[0].replace(/_/g, " "); // phrases too: "mason jar"
     const pCnt = Number(f[3]);
     const offsets = f.slice(6 + pCnt).filter((x) => /^\d{8}$/.test(x)); // most common sense first
     const e = entries.get(word) ?? { s: [] };
@@ -70,7 +69,10 @@ for (const [name, tag] of POS) {
     entries.set(word, e);
   }
 }
-for (const [word, e] of entries) if (cmu[word]) e.p = ipa(cmu[word]);
+for (const [word, e] of entries) {
+  if (cmu[word]) e.p = ipa(cmu[word]);
+  else if (word.includes(" ") && word.split(" ").every((w) => cmu[w])) e.p = `/${word.split(" ").map((w) => ipa(cmu[w]).slice(1, -1)).join(" ")}/`;
+}
 
 fs.rmSync(OUT, { recursive: true, force: true });
 fs.mkdirSync(OUT, { recursive: true });

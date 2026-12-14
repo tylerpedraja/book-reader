@@ -18,7 +18,7 @@ import { currentHinge, watchHinge } from "../fold";
 import { h, icon, toast } from "../ui";
 import { lookFirstView, setUniform, styleBook } from "../book-look";
 import { haptic } from "../haptic";
-import { lookup, oneWord, prefetchDictionary, type Entry } from "../dictionary";
+import { lookup, phrase, prefetchDictionary, type Entry } from "../dictionary";
 
 
 
@@ -551,7 +551,7 @@ export async function readerView(root: HTMLElement, bookId: string) {
     main();
     selBar.hidden = false;
     placeSelBar(rect, frame ?? null);
-    if (oneWord(text)) void lookup(text).then((e) => {
+    if (phrase(text)) void lookup(text).then((e) => {
       if (!e || ask !== selAsk || selBar.hidden) return;
       entry = e;
       selBar.classList.add("with-def");

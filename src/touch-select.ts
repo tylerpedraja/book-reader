@@ -66,6 +66,56 @@ function visibleRect(r: Range): DOMRect | undefined {
   return new DOMRect(left, top, right - left, bottom - top);
 }
 
+/**
+ * The magnifier: while a finger selects, a lens above it shows the words under it, larger, with the
+ * selection, like the iPhone's own. It holds a copy of the page (made once per hold) moved and scaled
+ * so the point under the finger sits in its middle.
+ */
+const LENS_W = 150, LENS_H = 64, LENS_ZOOM = 1.4, LENS_LIFT = 74;
+function makeLens(doc: Document) {
+  const win = doc.defaultView!;
+  const body = doc.body;
+  const lens = doc.createElement("div");
+  lens.className = "sel-lens";
+  lens.setAttribute("aria-hidden", "true");
+  lens.style.cssText = `position:fixed;z-index:2147483647;width:${LENS_W}px;height:${LENS_H}px;border-radius:${LENS_H / 2}px;overflow:hidden;pointer-events:none;box-shadow:0 4px 18px rgba(0,0,0,.28),0 0 0 .5px rgba(0,0,0,.25);`;
+  const cs = win.getComputedStyle(body), html = win.getComputedStyle(doc.documentElement);
+  lens.style.background = cs.backgroundColor !== "rgba(0, 0, 0, 0)" ? cs.backgroundColor : html.backgroundColor !== "rgba(0, 0, 0, 0)" ? html.backgroundColor : "#fff";
+  const inner = doc.createElement("div");
+  inner.style.cssText = `position:absolute;left:0;top:0;transform-origin:0 0;width:${doc.documentElement.scrollWidth}px;height:${doc.documentElement.scrollHeight}px;`;
+  const copy = body.cloneNode(true) as HTMLElement;
+  for (let i = 0; i < cs.length; i++) copy.style.setProperty(cs[i], cs.getPropertyValue(cs[i]));
+  copy.style.setProperty("pointer-events", "none");
+  copy.querySelectorAll("[id]").forEach((e) => e.removeAttribute("id"));
+  const marks = doc.createElement("div");
+  marks.style.cssText = "position:absolute;left:0;top:0;";
+  inner.append(copy, marks);
+  lens.append(inner);
+  doc.documentElement.append(lens);
+  return {
+    show(x: number, y: number, rects: DOMRect[]) {
+      // the part of the page that's on screen, in this page's own coordinates (a page turn moves it)
+      const frame = win.frameElement?.getBoundingClientRect();
+      const viewL = frame ? -frame.left : 0, viewR = viewL + (frame ? win.parent.innerWidth : win.innerWidth);
+      const viewT = Math.max(0, frame ? -frame.top : 0); // the page itself clips at its top
+      const left = Math.min(Math.max(x - LENS_W / 2, viewL + 4), viewR - LENS_W - 4);
+      let top = y - LENS_LIFT - LENS_H / 2;
+      if (top < viewT + 4) top = y + 40; // no room above: below the finger
+      lens.style.left = `${left}px`;
+      lens.style.top = `${top}px`;
+      // the finger's point, magnified, in the middle of the lens (sideways: where the lens sits over it)
+      const cx = Math.min(Math.max(x - left, LENS_W * 0.15), LENS_W * 0.85);
+      inner.style.transform = `translate(${cx - x * LENS_ZOOM}px, ${LENS_H / 2 - y * LENS_ZOOM}px) scale(${LENS_ZOOM})`;
+      marks.replaceChildren(...rects.map((b) => {
+        const m = doc.createElement("div");
+        m.style.cssText = `position:absolute;left:${b.left}px;top:${b.top}px;width:${b.width}px;height:${b.height}px;background:rgba(0,122,255,.25);border-radius:2px;`;
+        return m;
+      }));
+    },
+    remove() { lens.remove(); },
+  };
+}
+
 const installed = new WeakSet<Document | Element>();
 
 export function installTouchSelect(doc: Document, opts: {
@@ -116,8 +166,18 @@ export function installTouchSelect(doc: Document, opts: {
   let dwell = 0, lastX = 0, lastY = 0, dwellDir: -1 | 0 | 1 = 0;
   const EDGE_DWELL_MS = 650;
 
-  const paint = () => opts.draw(range ? Array.from(range.getClientRects()).filter((b) => b.width >= 1) : []);
+  let lens: ReturnType<typeof makeLens> | null = null;
+  let fingerX = 0, fingerY = 0;
+  const paint = () => {
+    const rects = range ? Array.from(range.getClientRects()).filter((b) => b.width >= 1) : [];
+    opts.draw(rects);
+    if (selecting && !opts.root) {
+      try { lens ??= makeLens(doc); lens.show(fingerX, fingerY, rects); } catch { /* no lens: selecting still works */ }
+    }
+  };
+  const dropLens = () => { lens?.remove(); lens = null; };
   const clear = () => {
+    dropLens();
     range = anchor = null;
     shown = false;
     paint();
@@ -139,6 +199,7 @@ export function installTouchSelect(doc: Document, opts: {
       anchor = w;
       range = w.cloneRange();
       selecting = true;
+      fingerX = x0; fingerY = y0;
       doc.documentElement.dataset.selecting = "1";
       paint();
       opts.onStart?.();
@@ -153,6 +214,7 @@ export function installTouchSelect(doc: Document, opts: {
     }
     if (e.cancelable) e.preventDefault();
     lastX = x; lastY = y;
+    fingerX = x; fingerY = y;
     watchEdge();
     extendTo(x, y);
   }
@@ -198,6 +260,7 @@ export function installTouchSelect(doc: Document, opts: {
     clearTimeout(timer);
     clearTimeout(dwell);
     dwellDir = 0;
+    dropLens();
     if (!selecting) return;
     selecting = false;
     justSelected = Date.now();
