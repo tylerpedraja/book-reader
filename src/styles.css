@@ -71,7 +71,7 @@ a { color: var(--accent); }
 .icon-btn.outlined { background: var(--surface); border: 1px solid var(--line); }
 .icon-btn.small-btn { width: 36px; height: 36px; }
 @media (max-width: 440px) { .chip-long { display: none; } .head-actions { gap: 6px; margin-left: auto; } .head-actions .chip-link, .head-actions .add-pill { padding: 0 12px; } }
-.pill.add-pill { display: inline-flex; align-items: center; gap: 4px; height: 36px; padding: 0 14px 0 11px; font-weight: 600; color: var(--accent-ink); background: var(--accent); border-color: var(--accent); }
+.pill.add-pill { display: inline-flex; align-items: center; gap: 4px; height: 44px; border-radius: 22px; padding: 0 14px 0 11px; font-weight: 600; color: var(--accent-ink); background: var(--accent); border-color: var(--accent); }
 .lib-search {
   width: 100%; min-height: 40px; margin: 0 0 12px; border-radius: 20px; border: 1px solid var(--line); background: var(--surface);
   padding: 0 14px; font-size: 16px;

@@ -76,6 +76,25 @@ const within = <T>(p: Promise<T>, ms: number) => Promise.race([p, new Promise<vo
 /** A page as it will look (theme, text size, the uniform look, its fonts and pictures loaded) before it's laid out into pages.
  *  epub.js counts a chapter's pages once, as it's shown; a font arriving after that made the chapter longer, so
  *  going back into it landed a few pages short of its end. */
+// Empty paragraphs and line breaks after a chapter's last words made a page of their own: a blank
+// screen before the next chapter. Shrink them to nothing (kept in place, so links to them still land).
+const VISIBLE = "img,svg,image,video,audio,canvas,hr,table,iframe,object,math,input,button";
+function isEmpty(e: Element) {
+  return !(e.textContent ?? "").trim() && !e.matches(VISIBLE) && !e.querySelector(VISIBLE);
+}
+export function trimTrailingEmpty(el: Element) {
+  for (let n = el.lastChild; n; n = n.previousSibling) {
+    if (n.nodeType === Node.TEXT_NODE) { if ((n.textContent ?? "").trim()) return; continue; }
+    if (n.nodeType !== Node.ELEMENT_NODE) continue;
+    const e = n as HTMLElement;
+    if (!isEmpty(e)) { trimTrailingEmpty(e); return; }
+    if (e.tagName.toLowerCase() === "br") e.style.setProperty("display", "none", "important");
+    else for (const [k, v] of [["height", "0"], ["min-height", "0"], ["margin", "0"], ["padding", "0"], ["border", "0"], ["overflow", "hidden"], ["break-before", "auto"], ["break-after", "auto"], ["page-break-before", "auto"], ["page-break-after", "auto"]])
+      e.style.setProperty(k, v, "important");
+    e.dataset.trimmed = "";
+  }
+}
+
 async function lookFirst(rendition: Rendition, c: Contents) {
   const themes = rendition.themes as unknown as { inject(c: Contents): void; overrides(c: Contents): void };
   themes.inject(c);
@@ -84,6 +103,7 @@ async function lookFirst(rendition: Rendition, c: Contents) {
   const doc = (c as unknown as { document: Document }).document;
   await within((c as unknown as { addStylesheet(u: string): Promise<unknown> }).addStylesheet(FONT_CSS), 3000);
   if (!doc) return;
+  if (doc.body) trimTrailingEmpty(doc.body);
   void doc.body?.offsetHeight; // work out the styles, so the fonts the page uses start loading
   // its fonts and pictures, which change how many pages it takes
   const pictures = [...doc.images].map((i) => (i.complete ? undefined : i.decode().catch(() => undefined)));
