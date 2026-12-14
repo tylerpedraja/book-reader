@@ -45,6 +45,62 @@ test("add a book, open it, reopen it after a reload", async ({ page }) => {
   expect(errors).toEqual([]);
 });
 
+test("reopening keeps your page, though the book font arrives after the page is drawn", async ({ page }) => {
+  // the font comes later than the reader waits for it (3 s) and is much wider: the text reflows after it's shown
+  await page.route("https://fonts.googleapis.com/**", async (route) => {
+    await new Promise((ok) => setTimeout(ok, 4000));
+    await route.fulfill({ contentType: "text/css", body: `@font-face { font-family: Literata; src: local("Courier New"), local("Liberation Mono"), local("DejaVu Sans Mono"); size-adjust: 150%; }` });
+  }).catch(() => {});
+  await addSample(page);
+  await openBook(page);
+  const label = page.locator(".pos-label");
+  await page.waitForTimeout(5000); // font in
+  for (let i = 0; i < 6; i++) {
+    const was = await label.getAttribute("data-page");
+    await page.keyboard.press("ArrowRight");
+    await expect(label).not.toHaveAttribute("data-page", was!, { timeout: 5000 });
+  }
+  await page.waitForTimeout(1500);
+  const before = await firstWords(page);
+  expect(before).toMatch(/\w/);
+  await page.reload();
+  await expect(page.frameLocator(".viewer iframe").first().locator("body")).toContainText(/\w{4,}/, { timeout: 20_000 });
+  await page.waitForTimeout(6000); // long after the font
+  expect(await firstWords(page)).toBe(before);
+  // and the next page turn moves on from there, not from an earlier page
+  await page.keyboard.press("ArrowRight");
+  await page.waitForTimeout(1500);
+  expect(await firstWords(page)).not.toBe(before);
+  await page.keyboard.press("ArrowLeft");
+  await page.waitForTimeout(1500);
+  expect(await firstWords(page)).toBe(before);
+});
+/** The first few words showing at the top of the page. */
+async function firstWords(page: Page) {
+  const v = (await page.locator(".viewer").boundingBox())!;
+  const frames = page.locator(".viewer iframe");
+  for (let i = 0; i < (await frames.count()); i++) {
+    const f = (await frames.nth(i).boundingBox())!;
+    const words = await frames.nth(i).evaluate((fr: HTMLIFrameElement, [vx, vw, fx]) => {
+      const doc = fr.contentDocument!; const left = vx - fx, right = left + vw;
+      const w = doc.createTreeWalker(doc.body, NodeFilter.SHOW_TEXT);
+      const out: string[] = [];
+      for (let n = w.nextNode(); n && out.length < 6; n = w.nextNode()) {
+        const t = n.textContent!;
+        for (const m of t.matchAll(/\S+/g)) {
+          const r = doc.createRange(); r.setStart(n, m.index!); r.setEnd(n, m.index! + m[0].length);
+          const b = r.getBoundingClientRect();
+          if (b.width > 0 && b.left >= left - 1 && b.right <= right + 1) out.push(m[0]);
+          if (out.length >= 6) break;
+        }
+      }
+      return out.join(" ");
+    }, [v.x, v.width, f.x] as const).catch(() => "");
+    if (words) return words;
+  }
+  return "";
+}
+
 test("tap and swipe turn pages", async ({ page }) => {
   const errors = watchErrors(page);
   await addSample(page);

@@ -215,6 +215,22 @@ export async function readerView(root: HTMLElement, bookId: string) {
     }, 250);
   }
 
+  let reshowTimer = 0;
+  /** After the text reflowed in place (a font arrived): if the page showing no longer holds your place, show it. */
+  function reshow() {
+    clearTimeout(reshowTimer);
+    reshowTimer = window.setTimeout(() => {
+      if (Date.now() - movedAt < 1000) return reshow(); // a page turn on its way; look after it lands
+      const cfi = bookRec.cfi;
+      const loc = rendition.currentLocation() as unknown as { start?: { cfi: string }; end?: { cfi: string } } | undefined;
+      if (!cfi || !loc?.start?.cfi || !loc.end?.cfi) return;
+      const c = new CFI();
+      try { if (c.compare(loc.start.cfi, cfi) <= 0 && c.compare(cfi, loc.end.cfi) <= 0) return; } catch { /* odd cfi: show it again */ }
+      movedAt = 0;
+      rendition.display(cfi).catch((e) => console.warn("reshow failed", e));
+    }, 300);
+  }
+
   /* ---------- book pose: one page each side of the hinge ---------- */
   const SPINE_MARGIN = 28; // text margin either side of the hinge
   function applyHinge() {
@@ -399,9 +415,13 @@ export async function readerView(root: HTMLElement, bookId: string) {
     const c = contents as unknown as { document: Document; expand(): void };
     const fonts = c.document.fonts;
     if (!fonts) return;
-    const again = () => { try { c.expand(); } catch { /* page gone */ } };
+    // The text moved, so the page showing may no longer hold your place (on a cold start the font
+    // comes after the page is drawn, and you saw a page you'd already read). Show your place again.
+    const again = () => { try { c.expand(); } catch { /* page gone */ } reshow(); };
     fonts.ready.then(again);
     fonts.addEventListener("loadingdone", again);
+    // the font's stylesheet coming late (slow network) moves the text too
+    c.document.addEventListener("load", (e) => { if ((e.target as Element)?.tagName === "LINK") again(); }, true);
   });
 
   // Swipes inside the page
