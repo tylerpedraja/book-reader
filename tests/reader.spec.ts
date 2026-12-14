@@ -358,6 +358,15 @@ test("hold one word: its dictionary meaning shows at once, above the buttons", a
   await hold("folded");
   await expect(def.locator(".sel-def-word")).toHaveText("fold");
   await expect(def).toContainText("verb");
+  const off = page.locator(".sel-bar").getByRole("button", { name: "Character (no entry yet)" });
+  await expect(off).toHaveCount(0); // not a name
+
+  // a name with no character entry yet: Who's this shows greyed, and a tap says why
+  await hold("Holt");
+  await expect(off).toBeVisible();
+  await expect(page.locator("#toast")).not.toContainText("Gemini key");
+  await off.click();
+  await expect(page.locator("#toast")).toContainText("Add your Gemini key");
 });
 
 test("hold at the page edge to select across pages; prompts follow the selection", async ({ page }, info) => {
@@ -831,6 +840,14 @@ test("quick prompts: summarize the page or the chapter; quote part of an answer"
   await openBook(page);
   const onScreen = (await page.locator(".viewer iframe").first().evaluate((f: HTMLIFrameElement) => f.contentDocument!.querySelector("p")!.textContent!)).slice(0, 40);
   await page.getByRole("button", { name: "Ask about the book" }).first().click();
+  // every prompt in view at once, no sideways scrolling
+  await expect(page.locator(".quick .pill")).toHaveCount(3);
+  const w = page.viewportSize()!.width;
+  for (const b of await page.locator(".quick .pill").all()) {
+    const r = (await b.boundingBox())!;
+    expect(r.x >= 0 && r.x + r.width <= w).toBe(true);
+  }
+  await page.screenshot({ path: "test-results/quick-prompts.png" });
   await page.locator(".quick").getByRole("button", { name: "Summarize this page" }).click();
   await expect(page.locator(".msg.assistant").last()).toContainText("a keeper and a lighthouse");
   expect(asked[0]).toContain("<current_page>");
@@ -838,11 +855,14 @@ test("quick prompts: summarize the page or the chapter; quote part of an answer"
   // three summaries: the page, the chapter so far, the whole chapter (its unread end too)
   await expect(page.locator(".quick .pill")).toHaveCount(3);
   await expect(page.locator(".quick")).not.toContainText("Explain");
-  await page.locator(".quick").getByRole("button", { name: /^Summarize .* so far$/ }).click();
-  await expect(page.locator(".msg.assistant")).toHaveCount(2);
+  // a tap while the last answer is still being put away is ignored, so tap until it's taken
+  const tapUntil = async (name: RegExp, n: number) => expect(async () => {
+    if ((await page.locator(".msg.assistant").count()) < n) await page.locator(".quick").getByRole("button", { name }).click();
+    await expect(page.locator(".msg.assistant")).toHaveCount(n, { timeout: 1500 });
+  }).toPass({ timeout: 15_000 });
+  await tapUntil(/^Summarize .* so far$/, 2);
   expect(asked[1]).toContain("so far");
-  await page.locator(".quick").getByRole("button", { name: /^Summarize (?!this page)(?!.* so far$)/ }).click();
-  await expect(page.locator(".msg.assistant")).toHaveCount(3);
+  await tapUntil(/^Summarize (?!this page)(?!.* so far$)/, 3);
   expect(asked[2]).toContain("to its end");
 
   // hold on a word of the answer: our own bar, not the iPhone's; quote it in a follow-up

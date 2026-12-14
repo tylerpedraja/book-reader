@@ -1,6 +1,6 @@
 import ePub, { type Rendition } from "epubjs";
 import { bookBytes, coverBlob, db, getSettings, saveSettings, type BookRec, type PeopleRec } from "../db";
-import { discoverPeople, loadPeople, peopleAt, peopleAuto } from "../people";
+import { discoverPeople, discovering, loadPeople, peopleAt, peopleAuto, peopleProgress, peopleStopped } from "../people";
 import { openPeople } from "./people";
 import { formatUsd, totals } from "../cost";
 import { log } from "../log";
@@ -471,6 +471,23 @@ export async function readerView(root: HTMLElement, bookId: string) {
     Object.assign(selBar.style, { top: `${top}px`, bottom: "auto", left: `${cx}px` });
   }
 
+  /** Held text that could be someone's name: a few words, each starting with a capital. */
+  const looksLikeName = (t: string) => {
+    const w = t.trim().replace(/[’']s$/, "").replace(/[.,;:!?”"’)]+$/, "").split(/\s+/);
+    return w.length <= 4 && t.length <= 40 && w.every((x) => /^[“"(]?\p{Lu}/u.test(x));
+  };
+  /** Why a held name has no character entry yet. */
+  const whyNoEntry = (t: string) => {
+    if (!settings.geminiKey) return "Add your Gemini key in Settings to look up characters.";
+    const p = peopleProgress(bookId);
+    const readToHere = !chapters.some((c) => c.index <= pos.chapterIndex && !peopleRecs.has(c.index));
+    if (!readToHere && discovering(bookId)) return `Still reading the book for characters (${Math.floor((p ?? 0) * 100)}%). Try again in a bit.`;
+    const stopped = peopleStopped(bookId);
+    if (!readToHere && stopped) return `Reading the book for characters paused: ${stopped}. Opening the book again tries again.`;
+    if (!readToHere) return "The book hasn't been read for characters up to here yet. Opening it again starts that.";
+    return `No one called “${t.trim()}” met before this page. Someone just introduced shows a page or two later.`;
+  };
+
   function showSelBar(text: string, clearSel: () => void, rect?: DOMRect, frame?: HTMLElement | null) {
     const clear = () => { clearSel(); selBar.hidden = true; clearSelection = null; };
     clearSelection = clear;
@@ -495,7 +512,9 @@ export async function readerView(root: HTMLElement, bookId: string) {
     const main = () => selBar.replaceChildren(
       defBlock(),
       btn([icon("ai", 20)], () => { clear(); chat.open(text); }, "sel-btn strong sel-ai", "Ask about this"),
-      named.length ? btn([icon("voices", 16), named.length === 1 ? "Who’s this" : "Who’s this ›"], () => { clear(); showPeople(named.map((p) => p.name)); }, "sel-btn", "Character") : "",
+      named.length ? btn([icon("voices", 16), named.length === 1 ? "Who’s this" : "Who’s this ›"], () => { clear(); showPeople(named.map((p) => p.name)); }, "sel-btn", "Character")
+        // a held name with no entry: the button shows, greyed, and a tap says why
+        : looksLikeName(text) ? btn([icon("voices", 16), "Who’s this"], () => toast(whyNoEntry(text), 5000), "sel-btn off", "Character (no entry yet)") : "",
       btn([icon("search", 16), "Find ›"], findMenu),
       btn("Copy", async () => { await navigator.clipboard?.writeText(text).catch(() => {}); clear(); toast("Copied"); }),
     );
