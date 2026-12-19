@@ -52,7 +52,8 @@ export interface ChapterRec {
   text: string;
 }
 
-/** Who is in each part of a chapter (parts cut at paragraph ends; [end] is where one ends in the chapter's text). */
+/** No longer written (older versions read whole books for their characters); kept so old data and backups still open.
+ *  Who is in each part of a chapter (parts cut at paragraph ends; [end] is where one ends in the chapter's text). */
 export interface PartPeople { end: number; people: { name: string; aliases: string[]; now: string; did: string }[]; failed?: boolean /* read again next time */ }
 export interface PeopleRec { bookId: string; index: number; parts: PartPeople[]; createdAt: number }
 
@@ -82,7 +83,7 @@ export interface SpendRec {
   ts: number;
   bookId: string;
   bookTitle: string;
-  kind: "question" | "summary" | "audio" | "direction" | "people"; // audio: inputTokens = characters (Chirp) or text tokens (Gemini), outputTokens = audio tokens
+  kind: "question" | "summary" | "audio" | "direction" | "people" | "who"; // audio: inputTokens = characters (Chirp) or text tokens (Gemini), outputTokens = audio tokens
   model: string;
   inputTokens: number;
   outputTokens: number;
@@ -135,13 +136,14 @@ export async function deleteBook(id: string) {
     for (const key of await s.index("byBook").getAllKeys(id)) await s.delete(key as never);
   }
   await tx.done;
+  for (const k of [`who|${id}`, `portraits|${id}`]) await d.delete("kv", k);
   // Spending records stay: they are the history of what was spent.
 }
 
 /* ---------- settings ---------- */
 
 export interface Settings {
-  geminiKey: string;     // Google Gemini API key: answers, summaries and character notes
+  geminiKey: string;     // Google Gemini API key: answers, summaries and who characters are
   defaultModel: "lite" | "flash" | "hydrogen" | "neon";
   spoilerSafe: boolean;
   theme: "paper" | "white" | "dark";

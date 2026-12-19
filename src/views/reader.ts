@@ -1,9 +1,8 @@
 import ePub, { type Rendition } from "epubjs";
-import { bookBytes, coverBlob, db, getSettings, saveSettings, type BookRec, type PeopleRec } from "../db";
-import { discoverPeople, discovering, loadPeople, peopleAt, peopleAuto, peopleProgress, peopleStopped } from "../people";
-import { openPeople } from "./people";
+import { bookBytes, coverBlob, db, getSettings, saveSettings, type BookRec } from "../db";
+import { isName } from "../who";
+import { openWho } from "./who";
 import { formatUsd, totals } from "../cost";
-import { log } from "../log";
 import { getChapters } from "../epub";
 import { ensureSummaries, type Position } from "../ai";
 import { createChat } from "./chat";
@@ -104,16 +103,6 @@ export async function readerView(root: HTMLElement, bookId: string) {
   let startImmersive = false;
   try { startImmersive = localStorage.getItem("reader.immersive") === "1"; } catch { /* private mode */ }
   const shell = h("div", { class: `reader${startImmersive ? " immersive" : ""}` });
-  /* ---------- characters: read for as you go (from the start), shown only up to where you are ---------- */
-  let peopleRecs = new Map<number, PeopleRec>();
-  // who each one is so far is written only when asked for (Who's this, or the character list), not ahead
-  const reloadPeople = async () => { peopleRecs = await loadPeople(bookId); };
-  void reloadPeople();
-  if (peopleAuto() && settings.geminiKey)
-    void discoverPeople(bookRec, chapters, () => void reloadPeople()).catch((e) => log("warn", "characters:", e));
-  const showPeople = (only?: string[]) =>
-    openPeople(root, { book: bookRec, chapters, recs: () => peopleRecs, pos, bookId, hasKey: !!settings.geminiKey, only });
-
   const chat = await createChat({
     book: bookRec,
     chapters,
@@ -500,30 +489,12 @@ export async function readerView(root: HTMLElement, bookId: string) {
     Object.assign(selBar.style, { top: `${top}px`, bottom: "auto", left: `${cx}px` });
   }
 
-  /** Held text that could be someone's name: a few words, each starting with a capital. */
-  const looksLikeName = (t: string) => {
-    const w = t.trim().replace(/[’']s$/, "").replace(/[.,;:!?”"’)]+$/, "").split(/\s+/);
-    return w.length <= 4 && t.length <= 40 && w.every((x) => /^[“"(]?\p{Lu}/u.test(x));
-  };
-  /** Why a held name has no character entry yet. */
-  const whyNoEntry = (t: string) => {
-    if (!settings.geminiKey) return "Add your Gemini key in Settings to look up characters.";
-    const p = peopleProgress(bookId);
-    const readToHere = !chapters.some((c) => c.index <= pos.chapterIndex && !peopleRecs.has(c.index));
-    if (!readToHere && discovering(bookId)) return `Still reading the book for characters (${Math.floor((p ?? 0) * 100)}%). Try again in a bit.`;
-    const stopped = peopleStopped(bookId);
-    if (!readToHere && stopped) return `Reading the book for characters paused: ${stopped}. Opening the book again tries again.`;
-    if (!readToHere) return "The book hasn't been read for characters up to here yet. Opening it again starts that.";
-    return `No one called “${t.trim()}” met before this page. Someone just introduced shows a page or two later.`;
-  };
-
   function showSelBar(text: string, clearSel: () => void, rect?: DOMRect, frame?: HTMLElement | null) {
     const clear = () => { clearSel(); selBar.hidden = true; clearSelection = null; };
     clearSelection = clear;
     const btn = (label: string | (string | Node)[], onclick: () => void, cls = "sel-btn", name?: string) =>
       h("button", { class: cls, onclick, ...(name ? { "aria-label": name } : {}) }, ...(Array.isArray(label) ? label : [label]));
-    // a highlighted name of someone met so far: their entry
-    const named = peopleAt(chapters, peopleRecs, pos).find(text);
+    const named = isName(text, chapters, pos);
     // one word: its dictionary meaning, shown with the buttons as soon as it's found
     const ask = ++selAsk;
     let entry: Entry | null = null;
@@ -541,9 +512,11 @@ export async function readerView(root: HTMLElement, bookId: string) {
     const main = () => selBar.replaceChildren(
       defBlock(),
       btn([icon("ai", 20)], () => { clear(); chat.open(text); }, "sel-btn strong sel-ai", "Ask about this"),
-      named.length ? btn([icon("voices", 16), named.length === 1 ? "Who’s this" : "Who’s this ›"], () => { clear(); showPeople(named.map((p) => p.name)); }, "sel-btn", "Character")
-        // a held name with no entry: the button shows, greyed, and a tap says why
-        : looksLikeName(text) ? btn([icon("voices", 16), "Who’s this"], () => toast(whyNoEntry(text), 5000), "sel-btn off", "Character (no entry yet)") : "",
+      named ? btn([icon("voices", 16), "Who’s this"], () => {
+        if (!settings.geminiKey) return toast("Add your Gemini key in Settings to look up characters.", 5000);
+        clear();
+        openWho(root, { book: bookRec, chapters, pos: { ...pos }, held: text });
+      }, "sel-btn", "Who’s this") : "",
       btn([icon("search", 16), "Find ›"], findMenu),
       btn("Copy", async () => { await navigator.clipboard?.writeText(text).catch(() => {}); clear(); toast("Copied"); }),
     );
@@ -703,7 +676,6 @@ export async function readerView(root: HTMLElement, bookId: string) {
       );
     } else {
       popover.replaceChildren(
-        h("button", { class: "btn small toc-people", onclick: () => { closePopover(); showPeople(); } }, icon("voices", 16), "Characters"),
         h("div", { class: "toc" },
           tocEntries.length
             // the book's own contents list, so chapters sharing a file each get a line

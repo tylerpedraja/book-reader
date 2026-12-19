@@ -1,6 +1,5 @@
 import { coverBlob, db, deleteBook, getSettings, type BookRec } from "../db";
-import { getChapters, importEpub } from "../epub";
-import { discoverPeople, peopleAuto, peopleEvents, peopleProgress, peopleStopped } from "../people";
+import { importEpub } from "../epub";
 import { formatUsd, totals } from "../cost";
 import { cover, h, hideToast, icon, timeAgo, toast } from "../ui";
 
@@ -9,27 +8,6 @@ function progressLabel(b: BookRec) {
   if (b.percent === undefined) return "Not started";
   if (b.percent >= 0.995 || b.finished) return "Finished";
   return `${Math.round(b.percent * 100)}%`;
-}
-
-/** While a book is being read for its characters: a spinner and how far it has got. Kept current. */
-function readingStatus(bookId: string) {
-  const el = h("div", { class: "tile-status muted small", hidden: true });
-  const paint = () => {
-    const p = peopleProgress(bookId), stopped = peopleStopped(bookId);
-    el.hidden = p === undefined && !stopped;
-    if (p !== undefined) el.replaceChildren(h("span", { class: "spin", "aria-hidden": "true" }), `Characters ${Math.floor(p * 100)}%`);
-    else if (stopped) el.replaceChildren("Characters paused");
-    el.title = stopped && p === undefined ? `Reading for characters stopped: ${stopped}. Opening the book tries again.` : "Reading the book for its characters";
-  };
-  let gone = 0; // a tile no longer on the page stops listening after a few updates
-  const on = (e: Event) => {
-    if (!el.isConnected) { if (++gone > 3) peopleEvents.removeEventListener("progress", on); return; }
-    gone = 0;
-    if ((e as CustomEvent<string>).detail === bookId) paint();
-  };
-  peopleEvents.addEventListener("progress", on);
-  paint();
-  return el;
 }
 
 export async function libraryView(root: HTMLElement) {
@@ -52,10 +30,7 @@ export async function libraryView(root: HTMLElement) {
       let added = 0;
       for (const f of files) {
         try {
-          const rec = await importEpub(f, (msg) => toast(msg, 0));
-          // read it for its characters meanwhile (from the start; the reader picks up where this stops)
-          if (peopleAuto() && (await getSettings()).geminiKey)
-            void getChapters(rec.id).then((ch) => discoverPeople(rec, ch)).catch((e) => console.warn("characters:", e));
+          await importEpub(f, (msg) => toast(msg, 0));
           added++;
         } catch (e) {
           console.error(e);
@@ -146,7 +121,6 @@ export async function libraryView(root: HTMLElement) {
         h("span", { class: "muted small" }, progressLabel(b)),
         more,
       ),
-      readingStatus(b.id),
     );
   };
 

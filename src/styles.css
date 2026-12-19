@@ -160,7 +160,6 @@ a { color: var(--accent); }
 .menu-item:active { background: var(--line2); }
 .menu-item.danger { color: #C0392B; }
 .tile-row { display: flex; align-items: center; justify-content: space-between; }
-.tile-status { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-top: -4px; }
 .cover { width: 100%; aspect-ratio: 2 / 3; border-radius: 6px; object-fit: cover; display: block; box-shadow: 0 1px 3px var(--shadow); }
 .cover-sm { width: 84px; flex-shrink: 0; }
 .cover-placeholder {
@@ -226,7 +225,6 @@ a { color: var(--accent); }
 .sel-def-pos p, .sel-def-pos ol { margin: 2px 0 0; }
 .sel-def-pos ol { padding-left: 20px; }
 .sel-def-pos li + li { margin-top: 2px; }
-.sel-btn.off { opacity: 0.45; }
 .sel-btn { height: 44px; padding: 0 11px; flex-shrink: 0; border: none; background: none; color: #fff; display: inline-flex; align-items: center; gap: 6px; font-size: 15px; white-space: nowrap; }
 
 .popover {
@@ -455,7 +453,6 @@ a { color: var(--accent); }
 .cast-body p { margin: 4px 0; }
 /* the body scrolls; what is in it keeps its own height (a long cast list was squeezed and cut off) */
 .cast-body > * { flex-shrink: 0; }
-.cast-list { display: flex; flex-direction: column; border: 1px solid var(--line); border-radius: 14px; overflow: hidden; background: var(--surface); }
 
 
 
@@ -463,19 +460,7 @@ a { color: var(--accent); }
   vertical-align: -1px; animation: spin 0.9s linear infinite; }
 @keyframes spin { to { transform: rotate(360deg); } }
 
-/* characters: everyone met so far, and an entry each (only what has been read) */
-.toc-people { display: flex; align-items: center; gap: 6px; margin: 0 0 8px; }
-.people-list { display: flex; flex-direction: column; }
-.people-row { display: flex; flex-direction: column; gap: 2px; text-align: left; padding: 12px 14px; border: none; border-bottom: 1px solid var(--line); background: none; color: inherit; font: inherit; }
-.people-row:last-child { border-bottom: none; }
-.people-name { font-family: var(--serif); font-size: 17px; font-weight: 600; }
-.people-entry { display: flex; flex-direction: column; gap: 8px; }
-.people-title { font-family: var(--serif); font-size: 26px; font-weight: 600; margin: 4px 0 0; }
-.people-now { font-size: 16px; line-height: 1.5; margin: 4px 0; }
-.people-h { font-size: 13px; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); margin: 10px 0 0; }
-.people-chapter ul { margin: 4px 0 0; padding-left: 18px; line-height: 1.5; }
-.people-chapter li { margin: 2px 0; }
-.people .cast-bar .cast-title { flex: 1; }
-.people-story { font-size: 16px; line-height: 1.55; margin: 4px 0; }
-.people-details { margin-top: 8px; }
-.people-details summary { color: var(--accent); cursor: pointer; padding: 6px 0; }
+/* who's this: one character, as of where the reader is */
+.who { display: flex; flex-direction: column; gap: 8px; align-items: flex-start; }
+.who-name { font-family: var(--serif); font-size: 26px; font-weight: 600; margin: 4px 0 0; }
+.who-text { font-size: 16px; line-height: 1.55; margin: 4px 0; white-space: pre-line; }
