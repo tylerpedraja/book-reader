@@ -1024,7 +1024,6 @@ test("who's this: one small request, made only on a tap, from what's been read; 
   let fail = true;
   await page.route("**/v1beta/interactions", async (route) => {
     const body = JSON.stringify(route.request().postDataJSON());
-    if (!body.includes("Who is ")) return route.fulfill({ contentType: "application/json", body: JSON.stringify({ status: "completed", output_text: "A summary." }) });
     asked.push(body);
     if (fail) { fail = false; return route.fulfill({ status: 400, contentType: "application/json", body: JSON.stringify({ error: { message: "nope" } }) }); }
     await route.fulfill({ contentType: "application/json", body: JSON.stringify({ status: "completed", output_text: "The keeper of the Gull Point light.", usage: { total_input_tokens: 900, total_output_tokens: 60 } }) });
@@ -1071,6 +1070,7 @@ test("who's this: one small request, made only on a tap, from what's been read; 
   await expect(page.getByRole("button", { name: "Characters" })).toHaveCount(0);
   await page.locator(".toc-item").nth(1).click();
   await page.waitForTimeout(800);
+  expect(calls).toBe(0); // nor does moving into a new chapter
   await who();
   await expect(sheet.getByRole("heading", { name: "Maren" })).toBeVisible();
   await sheet.getByRole("button", { name: "Try again" }).click(); // the first try failed

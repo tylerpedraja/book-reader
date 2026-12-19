@@ -1,7 +1,7 @@
 import { marked } from "marked";
 import DOMPurify from "dompurify";
 import { db, getSettings, saveSettings, type BookRec, type ChapterRec, type ChatRec } from "../db";
-import { ask, ensureSummaries, friendlyError, NoKeyError, prepare, currentChapter, type Position } from "../ai";
+import { ask, friendlyError, NoKeyError, prepare, currentChapter, type Position } from "../ai";
 import { ANSWER_MODELS, formatUsd, isAnswerModel, modelLabel, totals, type AnswerModel } from "../cost";
 import { h, icon, toast } from "../ui";
 import { installTouchSelect } from "../touch-select";
@@ -160,7 +160,7 @@ export async function createChat(opts: {
     return rec;
   }
 
-  async function send(question: string, q?: string, mode?: { wholeChapter?: boolean; fullChapter?: boolean; needSummaries?: boolean; page?: boolean; fromAnswer?: boolean }) {
+  async function send(question: string, q?: string, mode?: { wholeChapter?: boolean; fullChapter?: boolean; page?: boolean; fromAnswer?: boolean }) {
     if (busy || !question.trim()) return;
     const s = await getSettings();
     if (!s.geminiKey) {
@@ -172,12 +172,6 @@ export async function createChat(opts: {
     status.textContent = "";
     const pos = opts.getPos();
     try {
-      if (mode?.needSummaries) {
-        await ensureSummaries(book, chapters, s.spoilerSafe ? pos.chapterIndex : Infinity, (done, total) => {
-          status.textContent = total ? `Summarizing earlier chapters ${done}/${total}…` : "";
-        });
-        status.textContent = "";
-      }
       const p = await prepare({ book, chapters, pos, question, quote: q, quoteFromAnswer: mode?.fromAnswer, page: mode?.page ? opts.getPageText?.() : undefined, model: picked(), wholeChapter: mode?.wholeChapter, fullChapter: mode?.fullChapter, history });
 
       const userRec = await addRec({ bookId: book.id, role: "user", text: question, quote: q, ts: Date.now() });

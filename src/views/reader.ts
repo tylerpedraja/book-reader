@@ -4,7 +4,7 @@ import { isName } from "../who";
 import { openWho } from "./who";
 import { formatUsd, totals } from "../cost";
 import { getChapters } from "../epub";
-import { ensureSummaries, type Position } from "../ai";
+import { type Position } from "../ai";
 import { createChat } from "./chat";
 import { createSearchPanel } from "./search-panel";
 import { flash, locate, openPeek } from "./peek";
@@ -280,7 +280,6 @@ export async function readerView(root: HTMLElement, bookId: string) {
 
   /* ---------- position tracking ---------- */
   let saveTimer = 0;
-  let lastChapterIndex = pos.chapterIndex;
 
   let saveDue: (() => Promise<void>) | undefined;
   /** Being swiped away: save now, not in a moment. */
@@ -338,14 +337,6 @@ export async function readerView(root: HTMLElement, bookId: string) {
     posLabel.dataset.page = pageId;
     posLabel.textContent = `p ${pageId}/${loc.start.displayed.total}` + (shown !== undefined ? ` · ${Math.round(shown * 100)}%` : "");
     if (moved) savePosition(300);
-
-    // Moving into a new chapter: quietly summarize the ones finished (Flash-Lite, ~0.2¢ each).
-    if (pos.chapterIndex > lastChapterIndex) {
-      lastChapterIndex = pos.chapterIndex;
-      getSettings().then((s) => {
-        if (s.geminiKey) ensureSummaries(bookRec, chapters, pos.chapterIndex).catch((e) => console.warn("summary failed", e));
-      });
-    }
   });
 
   /** Run on every page of the book: the ones showing now and every one loaded later. */

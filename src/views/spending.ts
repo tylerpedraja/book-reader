@@ -27,6 +27,7 @@ export async function spendingView(root: HTMLElement) {
 
   const questions = month.filter((r) => r.kind === "question");
   const byModel = group(questions, (r) => modelLabel(r.model));
+  const lookups = month.filter((r) => r.kind === "who"), oldNotes = month.filter((r) => r.kind === "people");
   const summaries = month.filter((r) => r.kind === "summary");
   const audio = month.filter((r) => r.kind === "audio");
   const audioHours = audio.reduce((a, r) => a + (r.model.includes("Chirp") ? r.inputTokens / 50_000 : r.outputTokens / 25 / 3600), 0);
@@ -69,7 +70,9 @@ export async function spendingView(root: HTMLElement) {
         h("h2", { class: "label" }, "This month by kind"),
         h("div", { class: "card list" },
           [...byModel].map(([m, rs]) => row(`Questions · ${m}`, `${rs.length} question${rs.length === 1 ? "" : "s"} · avg ${formatUsd(sum(rs) / rs.length)}`, sum(rs))),
-          row("Chapter summaries", `${summaries.length} chapter${summaries.length === 1 ? "" : "s"} · made once, kept`, sum(summaries)),
+          lookups.length > 0 && row("Who’s this", `${lookups.length} lookup${lookups.length === 1 ? "" : "s"} · avg ${formatUsd(sum(lookups) / lookups.length)}`, sum(lookups)),
+          oldNotes.length > 0 && row("Character notes", "from reading whole books · no longer made", sum(oldNotes)),
+          summaries.length > 0 && row("Chapter summaries", `${summaries.length} chapter${summaries.length === 1 ? "" : "s"} · no longer made`, sum(summaries)),
           audio.length > 0 && row("Read aloud · voice", `about ${audioHours.toFixed(1)} h`, sum(audio)),
           directions.length > 0 && row("Read aloud · directions", `${directions.length} batch${directions.length === 1 ? "" : "es"} of passages given tone marks`, sum(directions)),
         ),

@@ -22,7 +22,7 @@ async function run(opts: {
   return { text: r.text, model: r.model, usd, known, refused, usage: r.usage };
 }
 
-async function logSpend(book: BookRec, kind: "question" | "summary", r: Result) {
+async function logSpend(book: BookRec, kind: "question", r: Result) {
   await recordSpend({
     ts: Date.now(),
     bookId: book.id,
@@ -127,7 +127,7 @@ function buildContext(o: BuildOpts) {
 function systemPrompt(book: BookRec, spoilerSafe: boolean) {
   return [
     `You are a reading companion helping someone understand the book “${book.title}”${book.author ? ` by ${book.author}` : ""}. They are reading it on their phone and ask you questions as they go.`,
-    "Each question comes with excerpts from the book: summaries of earlier chapters, passages that match the question, and the text the reader has just read. Base your answers on these. Quote short phrases from the text when it helps.",
+    "Each question comes with excerpts from the book: passages that match the question, the text the reader has just read, and sometimes summaries of earlier chapters. Base your answers on these. Quote short phrases from the text when it helps.",
     spoilerSafe
       ? "Spoiler-safe mode is on: the reader has only read up to their current position. Never reveal or hint at anything that happens later, even if you know this book well. If the answer depends on later events, say it hasn't been revealed yet."
       : "Spoiler-safe mode is off: the reader is happy to hear about any part of the book.",
@@ -138,44 +138,10 @@ function systemPrompt(book: BookRec, spoilerSafe: boolean) {
 
 /* ---------- summaries ---------- */
 
+/** Chapter summaries an older version wrote (each cost a request; none are written now): still used where they exist. */
 export async function loadSummaries(bookId: string) {
   const list = await (await db()).getAllFromIndex("summaries", "byBook", bookId);
   return new Map(list.map((s) => [s.index, s.text]));
-}
-
-/** Summaries for every chapter before the current one that doesn't have one yet (Flash-Lite, ~0.2¢ each). */
-export async function ensureSummaries(
-  book: BookRec,
-  chapters: ChapterRec[],
-  upToIndex: number,
-  onProgress?: (done: number, total: number) => void,
-) {
-  const have = await loadSummaries(book.id);
-  const todo = chapters.filter((c) => c.index < upToIndex && !have.has(c.index));
-  let done = 0;
-  onProgress?.(0, todo.length);
-  const worker = async () => {
-    for (let c = todo.shift(); c; c = todo.shift()) {
-      const r = await run({
-        model: MODELS.lite,
-        maxTokens: 1500,
-        system: "You write short, factual chapter summaries for a reader's notes.",
-        turns: [{
-          role: "user",
-          text: `From “${book.title}”, ${label(c)}:\n\n<chapter>\n${c.text.slice(0, 240_000)}\n</chapter>\n\nSummarize this chapter in at most 120 words: the key events, who appears, and anything that changes. Use character names. No preamble.`,
-        }],
-      });
-      await logSpend(book, "summary", r);
-      if (!r.refused && r.text.trim()) {
-        await (await db()).put("summaries", { bookId: book.id, index: c.index, text: r.text.trim(), createdAt: Date.now() });
-        have.set(c.index, r.text.trim());
-      }
-      onProgress?.(++done, done + todo.length);
-    }
-  };
-  const total = todo.length;
-  await Promise.all(Array.from({ length: Math.min(4, total) }, worker));
-  return have;
 }
 
 /* ---------- asking ---------- */
