@@ -197,6 +197,7 @@ export async function readerView(root: HTMLElement, bookId: string) {
   let refitTimer = 0;
   /** After the layout changed: show the kept place again (once things stop moving). */
   function refit() {
+    moving();
     movedAt = 0;
     clearTimeout(refitTimer);
     refitTimer = window.setTimeout(() => {
@@ -216,9 +217,24 @@ export async function readerView(root: HTMLElement, bookId: string) {
       const c = new CFI();
       try { if (c.compare(loc.start.cfi, cfi) <= 0 && c.compare(cfi, loc.end.cfi) <= 0) return; } catch { /* odd cfi: show it again */ }
       movedAt = 0;
+      moving();
       rendition.display(cfi).catch((e) => console.warn("reshow failed", e));
     }, 300);
   }
+
+  /* ---------- opening: the page shows once it has stopped moving ---------- */
+  // Opening (above all the app's first start after a while), the screen settles its size and the page its font a moment
+  // after the book is first laid out; each lays the page out again and shows your place again, and the text jumped
+  // about before your eyes. The page stays hidden until nothing has moved for a moment (2.5 s at most).
+  let movedLast = Date.now();
+  function moving() { movedLast = Date.now(); }
+  shell.classList.add("settling");
+  const openedAt = Date.now();
+  const settle = () => {
+    if (!shell.isConnected && Date.now() - openedAt > 10_000) return;
+    if (Date.now() - movedLast >= 350 || Date.now() - openedAt > 2500) shell.classList.remove("settling");
+    else setTimeout(settle, 80);
+  };
 
   /* ---------- book pose: one page each side of the hinge ---------- */
   const SPINE_MARGIN = 28; // text margin either side of the hinge
@@ -256,6 +272,8 @@ export async function readerView(root: HTMLElement, bookId: string) {
 
   if (bookRec.locations) book.locations.load(bookRec.locations);
   await rendition.display(bookRec.cfi || undefined);
+  moving();
+  settle();
 
   const enableSlider = () => {
     slider.disabled = false;
@@ -402,6 +420,7 @@ export async function readerView(root: HTMLElement, bookId: string) {
     fonts.addEventListener("loadingdone", again);
     // the font's stylesheet coming late (slow network) moves the text too
     c.document.addEventListener("load", (e) => { if ((e.target as Element)?.tagName === "LINK") again(); }, true);
+    c.document.addEventListener("fontsadded", again);
   });
 
   // Swipes inside the page
@@ -728,9 +747,14 @@ export async function readerView(root: HTMLElement, bookId: string) {
     const first = !stageSize;
     if (size === stageSize) return;
     stageSize = size;
+    moving();
     if (first) return;
-    (rendition as unknown as { resize(): void }).resize();
-    refit();
+    // next frame: laying the book out again inside this callback resized things it watches (a browser warning)
+    requestAnimationFrame(() => {
+      if (!shell.isConnected) return;
+      (rendition as unknown as { resize(): void }).resize();
+      refit();
+    });
   });
   ro.observe(stage);
 

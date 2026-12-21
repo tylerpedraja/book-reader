@@ -7,7 +7,8 @@ const SAMPLE = path.resolve("samples", "lighthouse.epub");
 /** Fail the test on any uncaught error or console.error in the page. */
 function watchErrors(page: Page) {
   const errors: string[] = [];
-  page.on("pageerror", (e) => errors.push(`pageerror: ${e.message}`));
+  // ResizeObserver loop: the browser deferring epub.js's size watcher a frame once the book font is in; not a fault
+  page.on("pageerror", (e) => { if (!/ResizeObserver loop/.test(e.message)) errors.push(`pageerror: ${e.message}`); });
   page.on("console", (m) => {
     // Book pages run sandboxed with scripts off on purpose; WebKit reports each blocked script.
     const harmless = /fonts\.(googleapis|gstatic)|Blocked script execution in 'about:srcdoc'/;
@@ -46,11 +47,8 @@ test("add a book, open it, reopen it after a reload", async ({ page }) => {
 });
 
 test("reopening keeps your page, though the book font arrives after the page is drawn", async ({ page }) => {
-  // the font comes later than the reader waits for it (3 s) and is much wider: the text reflows after it's shown
-  await page.route("https://fonts.googleapis.com/**", async (route) => {
-    await new Promise((ok) => setTimeout(ok, 4000));
-    await route.fulfill({ contentType: "text/css", body: `@font-face { font-family: Literata; src: local("Courier New"), local("Liberation Mono"), local("DejaVu Sans Mono"); size-adjust: 150%; }` });
-  }).catch(() => {});
+  // the font comes later than the reader waits for it (3 s; a slow network, the first time) and is much wider: the text reflows after it's shown
+  await page.addInitScript(([css, delay]) => { (globalThis as { __lateBookFont?: unknown }).__lateBookFont = { css, delay }; }, [`@font-face { font-family: Literata; src: local("Courier New"), local("Liberation Mono"), local("DejaVu Sans Mono"); size-adjust: 150%; }`, 4000] as const);
   await addSample(page);
   await openBook(page);
   const label = page.locator(".pos-label");
@@ -100,6 +98,31 @@ async function firstWords(page: Page) {
   }
   return "";
 }
+
+test("opening, the page shows only once it has stopped moving, in the app's own book font", async ({ page }) => {
+  const google: string[] = [];
+  page.on("request", (r) => { if (/fonts\.(googleapis|gstatic)/.test(r.url())) google.push(r.url()); });
+  await addSample(page);
+  await page.getByRole("button", { name: /Open The Light at Gull Point/ }).click();
+  const viewer = page.locator(".viewer");
+  await expect(page.locator(".reader.settling")).toHaveCount(1);
+  expect(Number(await viewer.evaluate((e) => getComputedStyle(e).opacity))).toBeLessThan(1);
+  // the screen changes size while it's opening: still hidden
+  await page.waitForTimeout(250);
+  const vp = page.viewportSize()!;
+  await page.setViewportSize({ width: vp.width, height: vp.height - 40 });
+  await page.waitForTimeout(150);
+  await expect(page.locator(".reader.settling")).toHaveCount(1);
+  await expect(page.locator(".reader.settling")).toHaveCount(0, { timeout: 3000 });
+  await expect.poll(() => viewer.evaluate((e) => Number(getComputedStyle(e).opacity))).toBe(1);
+  const font = await page.frameLocator(".viewer iframe").first().locator("p").first().evaluate(async (p) => {
+    await p.ownerDocument.fonts.ready;
+    return { family: getComputedStyle(p).fontFamily, loaded: p.ownerDocument.fonts.check("1em Literata"), faces: [...p.ownerDocument.fonts].filter((f) => f.family.replace(/"/g, "") === "Literata" && f.status === "loaded").length };
+  });
+  expect(font.family).toContain("Literata");
+  expect(font.faces).toBeGreaterThan(0);
+  expect(google).toEqual([]);
+});
 
 test("tap and swipe turn pages", async ({ page }) => {
   const errors = watchErrors(page);
@@ -779,10 +802,7 @@ test("tap the middle to fade the bars away; the page doesn't move; Ask stays", a
 test("back from a chapter's first page lands on its last page in one move, though its font comes late and is wider", async ({ page }) => {
   test.skip(test.info().project.name !== "iphone", "single-page layout check");
   // the book font arrives a second late, and is much wider than the stand-in: the chapter takes more pages with it
-  await page.route("https://fonts.googleapis.com/**", async (route) => {
-    await new Promise((ok) => setTimeout(ok, 1200));
-    await route.fulfill({ contentType: "text/css", body: `@font-face { font-family: Literata; src: local("Courier New"), local("Liberation Mono"), local("DejaVu Sans Mono"); size-adjust: 150%; }` });
-  });
+  await page.addInitScript(([css, delay]) => { (globalThis as { __lateBookFont?: unknown }).__lateBookFont = { css, delay }; }, [`@font-face { font-family: Literata; src: local("Courier New"), local("Liberation Mono"), local("DejaVu Sans Mono"); size-adjust: 150%; }`, 1200] as const);
   await addSample(page);
   await openBook(page);
   const label = page.locator(".pos-label");

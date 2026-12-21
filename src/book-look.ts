@@ -1,5 +1,6 @@
 import type { Rendition } from "epubjs";
 import IframeView from "epubjs/src/managers/views/iframe";
+import { installBookFonts } from "./fonts";
 
 /** How book pages look, shared by the reader and the search-result peek. */
 export const THEMES = {
@@ -7,7 +8,6 @@ export const THEMES = {
   white: { body: { background: "#FFFFFF", color: "#1F1B16" }, a: { color: "#2F5D8A" } },
   dark: { body: { background: "#1A1714", color: "#EDE6DA" }, a: { color: "#9CC0E6" } },
 };
-export const FONT_CSS = "https://fonts.googleapis.com/css2?family=Literata:opsz,wght@7..72,400;7..72,600&display=swap";
 
 /**
  * "Uniform" look: one typeface, one body size and line spacing for every book. Keeps what carries
@@ -69,7 +69,7 @@ export function styleBook(rendition: Rendition, theme: string, fontSize: number,
     // a picture keeps its proportions, but a height the book set stays (the space it saved for the picture)
     img: { height: "auto" },
   });
-  rendition.hooks.content.register((contents: { addStylesheet: (u: string) => void }) => contents.addStylesheet(FONT_CSS));
+  rendition.hooks.content.register((c: Contents) => { void installBookFonts(c.document); });
 }
 
 const within = <T>(p: Promise<T>, ms: number) => Promise.race([p, new Promise<void>((ok) => setTimeout(ok, ms))]);
@@ -101,13 +101,13 @@ async function lookFirst(rendition: Rendition, c: Contents) {
   themes.overrides(c);
   applyUniform(c, uniformNow);
   const doc = (c as unknown as { document: Document }).document;
-  await within((c as unknown as { addStylesheet(u: string): Promise<unknown> }).addStylesheet(FONT_CSS), 3000);
   if (!doc) return;
+  await within(installBookFonts(doc), 3000);
   if (doc.body) trimTrailingEmpty(doc.body);
   void doc.body?.offsetHeight; // work out the styles, so the fonts the page uses start loading
   // its fonts and pictures, which change how many pages it takes
   const pictures = [...doc.images].map((i) => (i.complete ? undefined : i.decode().catch(() => undefined)));
-  const fonts = doc.fonts ? [doc.fonts.load("1em Literata"), doc.fonts.load("600 1em Literata"), doc.fonts.ready] : [];
+  const fonts = doc.fonts ? [doc.fonts.load("1em Literata"), doc.fonts.load("italic 1em Literata"), doc.fonts.ready] : [];
   await within(Promise.all([...fonts, ...pictures]).catch(() => undefined), 3000);
 }
 /** epub.js's page view, waiting for the page's look before its pages are counted (see lookFirst). */

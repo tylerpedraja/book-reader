@@ -72,7 +72,8 @@ export async function copyLog() {
 
 /** Catch everything that goes wrong, including console.error/warn calls. */
 export function installLogging() {
-  addEventListener("error", (e) => log("error", e.error ?? e.message, e.filename ? `@ ${e.filename}:${e.lineno}` : ""));
+  // the browser's note that a size watcher (epub.js's, on each book page) will be told next frame: not a fault
+  addEventListener("error", (e) => /ResizeObserver loop/.test(e.message ?? "") || log("error", e.error ?? e.message, e.filename ? `@ ${e.filename}:${e.lineno}` : ""));
   addEventListener("unhandledrejection", (e) => log("error", "Unhandled:", e.reason));
   for (const level of ["error", "warn"] as const) {
     const orig = console[level].bind(console);

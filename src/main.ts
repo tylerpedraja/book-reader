@@ -1,8 +1,10 @@
 import "./styles.css";
+import { installAppFonts } from "./fonts";
 import { copyLog, installLogging } from "./log";
 import { h } from "./ui";
 
 installLogging();
+installAppFonts();
 import { getSettings } from "./db";
 import { libraryView } from "./views/library";
 import { readerView } from "./views/reader";

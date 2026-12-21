@@ -9,7 +9,7 @@ const FONTS: Record<string, string | null> = {
 };
 for (const book of ["endings.epub"]) for (const [fname, css] of Object.entries(FONTS)) for (const delay of css ? [1200] : [0])
 test(`no blank page at a chapter's end: ${book}, font ${fname}`, async ({ page }) => {
-  if (css) await page.route("https://fonts.googleapis.com/**", async (r) => { await new Promise((ok) => setTimeout(ok, delay)); await r.fulfill({ contentType: "text/css", body: css }); });
+  if (css) await page.addInitScript(([css, delay]) => { (globalThis as { __lateBookFont?: unknown }).__lateBookFont = { css, delay }; }, [css, delay] as const);
   await page.goto("/");
   await page.getByLabel("Choose EPUB files").setInputFiles(path.resolve("samples", book));
   await page.locator(".tile-open").first().click();

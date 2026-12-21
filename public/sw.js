@@ -1,6 +1,6 @@
 // Offline support: pages are fetched from the network when possible (so updates arrive),
 // everything else same-origin is served from cache first. Calls to the AI API are never cached.
-const CACHE = "reader-v1";
+const CACHE = "reader-v2"; // v2: fonts come from the app, not Google
 
 self.addEventListener("install", () => self.skipWaiting());
 self.addEventListener("activate", (e) => {
@@ -16,8 +16,7 @@ self.addEventListener("fetch", (e) => {
   if (req.method !== "GET") return;
   const url = new URL(req.url);
   const sameOrigin = url.origin === self.location.origin;
-  const fonts = url.hostname === "fonts.googleapis.com" || url.hostname === "fonts.gstatic.com";
-  if (!sameOrigin && !fonts) return;
+  if (!sameOrigin) return;
 
   if (req.mode === "navigate") {
     e.respondWith(

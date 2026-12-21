@@ -189,6 +189,9 @@ a { color: var(--accent); }
 .reader-title { flex: 1; min-width: 0; text-align: center; font-size: 14px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .aa { font-size: 18px; }
 .stage { flex: 1; min-height: 0; position: relative; }
+/* hidden while it's opening and still moving (see "opening" in reader.ts), then faded in */
+.reader.settling .viewer { opacity: 0; }
+.viewer { transition: opacity 0.18s; }
 .viewer { position: absolute; top: calc(var(--top-h) + 10px); bottom: calc(var(--bot-h) + 4px); left: 8px; right: 8px; }
 .bar.bottom {
   bottom: 0; height: var(--bot-h); padding-top: 0; padding-bottom: var(--safe-bottom);
